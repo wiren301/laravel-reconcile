@@ -1,0 +1,24 @@
+<?php
+
+namespace IonDonos\Reconcile\Exceptions;
+
+use IonDonos\Reconcile\Core\FieldType;
+
+final class UnreadableValue extends ReconcileException
+{
+    public static function for(string $class, string $path, FieldType $type, mixed $value): self
+    {
+        return new self(sprintf(
+            '%s: the value at %s cannot be read as %s, it is %s.',
+            $class,
+            $path,
+            $type->value,
+            get_debug_type($value),
+        ));
+    }
+
+    public static function nullNotAllowed(string $class, string $path): self
+    {
+        return new self(sprintf('%s: the value at %s is null, but the field may not be null.', $class, $path));
+    }
+}
