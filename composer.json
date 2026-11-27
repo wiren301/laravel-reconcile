@@ -1,0 +1,35 @@
+{
+    "name": "iondonos/laravel-reconcile",
+    "description": "Find what differs between two records by one set of rules, and merge duplicate Eloquent models with their related rows.",
+    "keywords": ["laravel", "eloquent", "diff", "merge", "duplicates", "reconcile"],
+    "license": "MIT",
+    "authors": [{ "name": "Ion Donos" }],
+    "require": {
+        "php": "^8.3",
+        "illuminate/database": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0",
+        "phpdocumentor/reflection-docblock": "^6.0",
+        "spatie/laravel-package-tools": "^1.92"
+    },
+    "require-dev": {
+        "giggsey/libphonenumber-for-php": "^9.0",
+        "larastan/larastan": "^3.0",
+        "laravel/pint": "^1.20",
+        "orchestra/testbench": "^10.0|^11.0",
+        "pestphp/pest": "^4.0|^5.0"
+    },
+    "suggest": {
+        "giggsey/libphonenumber-for-php": "Needed for the Phone rule.",
+        "spatie/laravel-data": "For the laravel-data describer, coming in 1.1."
+    },
+    "autoload": { "psr-4": { "IonDonos\\Reconcile\\": "src/" } },
+    "autoload-dev": { "psr-4": { "IonDonos\\Reconcile\\Tests\\": "tests/" } },
+    "extra": { "laravel": {
+        "providers": ["IonDonos\\Reconcile\\ReconcileServiceProvider"],
+        "aliases": { "Reconcile": "IonDonos\\Reconcile\\Facades\\Reconcile" }
+    } },
+    "scripts": { "test": "pest", "analyse": "phpstan analyse", "format": "pint" },
+    "config": { "sort-packages": true, "allow-plugins": { "pestphp/pest-plugin": true } },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
