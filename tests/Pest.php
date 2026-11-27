@@ -1,5 +1,90 @@
 <?php
 
+use IonDonos\Reconcile\Core\Change;
+use IonDonos\Reconcile\Core\ChangeSet;
+use IonDonos\Reconcile\Core\Diff;
+use IonDonos\Reconcile\Core\Field;
+use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Core\Sameness;
+use IonDonos\Reconcile\Core\Shape;
+use IonDonos\Reconcile\Core\Snapshot;
 use IonDonos\Reconcile\Tests\TestCase;
 
 uses(TestCase::class)->in('Feature');
+
+function customerShape(): Shape
+{
+    $text = fn (string $name): Field => new Field($name, FieldType::Text, true);
+
+    return new Shape('Customer', [
+        $text('name'),
+        $text('email'),
+        new Field('address', FieldType::Record, true, shape: new Shape('Address', [$text('line'), $text('city')])),
+        new Field('orders', FieldType::RecordList, false, shape: new Shape('Order', [
+            new Field('id', FieldType::Integer, false),
+            $text('status'),
+        ], ['id'])),
+        new Field('tags', FieldType::ValueList, false, itemType: FieldType::Text),
+        new Field('postcodes', FieldType::RecordList, false, shape: new Shape('Postcode', [
+            new Field('country', FieldType::Text, false),
+            new Field('zip', FieldType::Text, false),
+            $text('note'),
+        ], ['country', 'zip'])),
+    ]);
+}
+
+/**
+ * @param  array<string, mixed>  $values
+ */
+function customer(array $values): Snapshot
+{
+    return snapshotOf(customerShape(), $values);
+}
+
+/**
+ * @param  array<string, mixed>  $values
+ */
+function snapshotOf(Shape $shape, array $values): Snapshot
+{
+    foreach ($shape->fields as $field) {
+        $value = $values[$field->name] ?? null;
+
+        if ($field->type === FieldType::Record && is_array($value)) {
+            $values[$field->name] = snapshotOf($field->shape ?? throw new LogicException, $value);
+        } elseif ($field->type === FieldType::RecordList) {
+            $values[$field->name] = array_map(
+                fn (array $item): Snapshot => snapshotOf($field->shape ?? throw new LogicException, $item),
+                $value ?? [],
+            );
+        }
+    }
+
+    return new Snapshot($shape, $values);
+}
+
+function diff(Snapshot $before, Snapshot $after): ChangeSet
+{
+    return (new Diff(new Sameness))->between($before, $after);
+}
+
+/**
+ * @return list<string>
+ */
+function paths(ChangeSet $changes): array
+{
+    return array_map(fn (Change $change): string => $change->path(), $changes->all());
+}
+
+/**
+ * @return array<string, string>
+ */
+function kinds(ChangeSet $changes): array
+{
+    $kinds = [];
+
+    foreach ($changes as $change) {
+        $kinds[$change->path()] = $change->kind->value;
+    }
+
+    return $kinds;
+}

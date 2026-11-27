@@ -60,6 +60,26 @@ final class Sameness
         return $this->normalize($field, $a, $class, $path) === $this->normalize($field, $b, $class, $path);
     }
 
+    public function itemKey(Shape $item, Snapshot $snapshot, string $class, string $path): ItemKey
+    {
+        $values = [];
+
+        foreach ($item->key as $name) {
+            $field = $item->field($name);
+            $value = $this->normalize($field, $snapshot->value($name), $class, $path);
+
+            if (! is_int($value) && ! is_string($value)) {
+                throw $value === null
+                    ? UnreadableValue::nullNotAllowed($class, $path.'.'.$name)
+                    : UnreadableValue::for($class, $path.'.'.$name, $field->type, $value);
+            }
+
+            $values[] = $value;
+        }
+
+        return new ItemKey($values);
+    }
+
     public function isEmpty(Field $field, mixed $value): bool
     {
         if ($value === null) {

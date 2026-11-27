@@ -1,0 +1,173 @@
+<?php
+
+namespace IonDonos\Reconcile\Core;
+
+use IonDonos\Reconcile\Exceptions\ClassMismatch;
+use IonDonos\Reconcile\Exceptions\DuplicateKey;
+use IonDonos\Reconcile\Exceptions\UnreadableValue;
+
+final class Diff
+{
+    public function __construct(private readonly Sameness $sameness) {}
+
+    public function between(Snapshot $before, Snapshot $after): ChangeSet
+    {
+        if ($before->shape->name !== $after->shape->name) {
+            throw ClassMismatch::between($before->shape->name, $after->shape->name);
+        }
+
+        $changes = [];
+        $this->walk($before, $after, [], $before->shape->name, $changes);
+
+        return new ChangeSet($changes);
+    }
+
+    /**
+     * @param  list<string|ItemKey>  $segments
+     * @param  list<Change>  $changes
+     */
+    private function walk(Snapshot $before, Snapshot $after, array $segments, string $class, array &$changes): void
+    {
+        foreach ($before->shape->fields as $field) {
+            $path = [...$segments, $field->name];
+            $old = $before->value($field->name);
+            $new = $after->value($field->name);
+
+            match ($field->type) {
+                FieldType::Record => $this->record($field, $old, $new, $path, $class, $changes),
+                FieldType::RecordList => $this->recordList($field, $old, $new, $path, $class, $changes),
+                FieldType::ValueList => $this->valueList($field, $old, $new, $path, $class, $changes),
+                default => $this->scalar($field, $old, $new, $path, $class, $changes),
+            };
+        }
+    }
+
+    /**
+     * @param  list<string|ItemKey>  $path
+     * @param  list<Change>  $changes
+     */
+    private function scalar(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
+    {
+        if (! $this->sameness->same($field, $old, $new, $class, Change::render($path))) {
+            $changes[] = new Change($path, ChangeKind::Changed, $old, $new, $field);
+        }
+    }
+
+    /**
+     * @param  list<string|ItemKey>  $path
+     * @param  list<Change>  $changes
+     */
+    private function record(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
+    {
+        if ($old instanceof Snapshot && $new instanceof Snapshot) {
+            $this->walk($old, $new, $path, $class, $changes);
+        } elseif ($old !== null || $new !== null) {
+            $changes[] = new Change($path, ChangeKind::Changed, $old, $new, $field);
+        }
+    }
+
+    /**
+     * @param  list<string|ItemKey>  $path
+     * @param  list<Change>  $changes
+     */
+    private function recordList(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
+    {
+        $item = $field->shape ?? throw new \LogicException(sprintf('%s: the list at %s has no item shape.', $class, Change::render($path)));
+        $before = $this->index($item, $this->snapshots($old), $class, $path);
+        $after = $this->index($item, $this->snapshots($new), $class, $path);
+
+        foreach ($before as $id => [$key, $snapshot]) {
+            if (isset($after[$id])) {
+                $this->walk($snapshot, $after[$id][1], [...$path, $key], $class, $changes);
+            } else {
+                $changes[] = new Change([...$path, $key], ChangeKind::Removed, $snapshot, null, $field);
+            }
+        }
+
+        foreach ($after as $id => [$key, $snapshot]) {
+            if (! isset($before[$id])) {
+                $changes[] = new Change([...$path, $key], ChangeKind::Added, null, $snapshot, $field);
+            }
+        }
+    }
+
+    /**
+     * @param  list<string|ItemKey>  $path
+     * @param  list<Change>  $changes
+     */
+    private function valueList(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
+    {
+        $itemField = new Field($field->name, $field->itemType ?? FieldType::Text, false, $field->rules, enum: $field->enum);
+        $before = $this->values($itemField, $old, $class, $path);
+        $after = $this->values($itemField, $new, $class, $path);
+
+        foreach ($before as $id => [$key, $value]) {
+            if (! isset($after[$id])) {
+                $changes[] = new Change([...$path, $key], ChangeKind::Removed, $value, null, $field);
+            }
+        }
+
+        foreach ($after as $id => [$key, $value]) {
+            if (! isset($before[$id])) {
+                $changes[] = new Change([...$path, $key], ChangeKind::Added, null, $value, $field);
+            }
+        }
+    }
+
+    /**
+     * @return list<Snapshot>
+     */
+    private function snapshots(mixed $items): array
+    {
+        return is_array($items) ? array_values(array_filter($items, fn (mixed $item): bool => $item instanceof Snapshot)) : [];
+    }
+
+    /**
+     * @param  list<Snapshot>  $items
+     * @param  list<string|ItemKey>  $path
+     * @return array<string, array{ItemKey, Snapshot}>
+     */
+    private function index(Shape $item, array $items, string $class, array $path): array
+    {
+        $indexed = [];
+
+        foreach ($items as $snapshot) {
+            $key = $this->sameness->itemKey($item, $snapshot, $class, Change::render($path));
+
+            if (isset($indexed[$key->id()])) {
+                throw DuplicateKey::in($class, Change::render($path), (string) $key);
+            }
+
+            $indexed[$key->id()] = [$key, $snapshot];
+        }
+
+        return $indexed;
+    }
+
+    /**
+     * @param  list<string|ItemKey>  $path
+     * @return array<string, array{ItemKey, mixed}>
+     */
+    private function values(Field $itemField, mixed $items, string $class, array $path): array
+    {
+        $indexed = [];
+
+        foreach (is_array($items) ? $items : [] as $value) {
+            $normalized = $this->sameness->normalize($itemField, $value, $class, Change::render($path));
+
+            if (! is_int($normalized) && ! is_string($normalized)) {
+                throw UnreadableValue::for($class, Change::render($path), $itemField->type, $value);
+            }
+
+            $key = new ItemKey([$normalized]);
+
+            if (isset($indexed[$key->id()])) {
+                throw DuplicateKey::in($class, Change::render($path), (string) $key);
+            }
+
+            $indexed[$key->id()] = [$key, $value];
+        }
+
+        return $indexed;
+    }
+}
