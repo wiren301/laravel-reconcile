@@ -1,9 +1,12 @@
 <?php
 
 use IonDonos\Reconcile\Core\Diff;
+use IonDonos\Reconcile\Core\Field;
+use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\Shape;
 use IonDonos\Reconcile\Core\Snapshot;
+use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\ClassMismatch;
 use IonDonos\Reconcile\Exceptions\DuplicateKey;
 
@@ -55,4 +58,11 @@ describe('Diff', function () {
     it('refuses two different kinds of record', function () {
         (new Diff(new Sameness))->between(customer([]), new Snapshot(new Shape('Order', []), []));
     })->throws(ClassMismatch::class, 'Order');
+
+    it('names a list field that has no item shape', function () {
+        $shape = new Shape('Customer', [new Field('orders', FieldType::RecordList, false)]);
+        $snapshot = new Snapshot($shape, ['orders' => []]);
+
+        diff($snapshot, $snapshot);
+    })->throws(CannotDescribe::class, 'Customer: cannot describe orders');
 });

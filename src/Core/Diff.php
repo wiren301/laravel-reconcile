@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile\Core;
 
+use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\ClassMismatch;
 use IonDonos\Reconcile\Exceptions\DuplicateKey;
 use IonDonos\Reconcile\Exceptions\UnreadableValue;
@@ -72,7 +73,7 @@ final class Diff
      */
     private function recordList(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
     {
-        $item = $field->shape ?? throw new \LogicException(sprintf('%s: the list at %s has no item shape.', $class, Change::render($path)));
+        $item = $field->shape ?? throw CannotDescribe::field($class, Change::render($path), 'it has no item shape');
         $before = $this->index($item, $this->snapshots($old), $class, $path);
         $after = $this->index($item, $this->snapshots($new), $class, $path);
 
