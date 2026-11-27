@@ -62,6 +62,10 @@ final class Sameness
 
     public function isEmpty(Field $field, mixed $value): bool
     {
+        if ($value === null) {
+            return true;
+        }
+
         $normalized = $this->normalize($field, $value, $field->name, $field->name);
 
         return $normalized === null || $normalized === '';
@@ -150,9 +154,12 @@ final class Sameness
 
         $number = '(\d+(?:\.\d*)?|\.\d+)';
 
-        if (preg_match('/^[+-]?'.$number.'[eE][+-]?\d+$/', $value) === 1) {
-            $float = (float) $value;
-            $value = is_finite($float) ? (string) $float : '';
+        if (preg_match('/^([+-]?)'.$number.'[eE]([+-]?\d+)$/', $value, $e) === 1) {
+            $value = $this->expandExponent($e[1], $e[2], (int) $e[3]);
+
+            if ($value === null) {
+                return null;
+            }
         }
 
         if (preg_match('/^([+-]?)'.$number.'$/', $value, $m) !== 1) {
@@ -165,6 +172,31 @@ final class Sameness
         $isZero = $whole === '0' && $fraction === '';
 
         return ($m[1] === '-' && ! $isZero ? '-' : '').$whole.($fraction === '' ? '' : '.'.$fraction);
+    }
+
+    /**
+     * Moves the decimal point in the digits, so the value never passes through a float.
+     */
+    private function expandExponent(string $sign, string $mantissa, int $exponent): ?string
+    {
+        if (abs($exponent) > 1000) {
+            return null;
+        }
+
+        [$whole, $fraction] = explode('.', $mantissa.'.', 2);
+        $fraction = rtrim($fraction, '.');
+        $digits = $whole.$fraction;
+        $point = strlen($whole) + $exponent;
+
+        if ($point <= 0) {
+            return $sign.'0.'.str_repeat('0', -$point).$digits;
+        }
+
+        if ($point >= strlen($digits)) {
+            return $sign.$digits.str_repeat('0', $point - strlen($digits));
+        }
+
+        return $sign.substr($digits, 0, $point).'.'.substr($digits, $point);
     }
 
     private function boolean(mixed $value): ?bool

@@ -2,9 +2,11 @@
 
 use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Core\Rule;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\TypeDefaults;
 use IonDonos\Reconcile\Exceptions\UnreadableValue;
+use IonDonos\Reconcile\Tests\Fixtures\Priority;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
 use IonDonos\Reconcile\Tests\Fixtures\Upper;
 
@@ -75,4 +77,81 @@ describe('Sameness', function () {
             ->and($sameness->isEmpty(f(FieldType::Text), null))->toBeTrue()
             ->and($sameness->isEmpty(f(FieldType::Integer), 0))->toBeFalse();
     });
+});
+
+describe('Sameness edge cases', function () {
+    it('compares the same by value', function (Field $field, mixed $a, mixed $b, bool $same) {
+        expect((new Sameness)->same($field, $a, $b, 'Customer', 'value'))->toBe($same);
+    })->with([
+        'a plus sign and leading zeros' => [f(FieldType::Decimal), '+007.100', '7.1', true],
+        'minus zero with decimals' => [f(FieldType::Decimal), '-0.00', '0', true],
+        'a bare fraction' => [f(FieldType::Decimal), '.5', '0.5', true],
+        'a trailing point' => [f(FieldType::Decimal), '5.', '5', true],
+        'a small float' => [f(FieldType::Decimal), 0.00001, '0.00001', true],
+        'a small exponent string' => [f(FieldType::Decimal), '1e-7', '0.0000001', true],
+        'a mantissa with a fraction' => [f(FieldType::Decimal), '1.5e3', '1500', true],
+        'a huge float' => [f(FieldType::Decimal), 1.0E+25, '10000000000000000000000000', true],
+        'a negative exponent string' => [f(FieldType::Decimal), '-2.5E+2', '-250', true],
+        'a point inside the digits' => [f(FieldType::Decimal), '12.5e-1', '1.25', true],
+        'an empty decimal is null' => [f(FieldType::Decimal), '', null, true],
+        'an empty integer is null' => [f(FieldType::Integer), '', null, true],
+        'a negative integer with zeros' => [f(FieldType::Integer), '-007', -7, true],
+        'an int-backed enum from its raw value' => [f(FieldType::Enum, enum: Priority::class), '2', Priority::High, true],
+        'an int-backed enum from an int' => [f(FieldType::Enum, enum: Priority::class), 1, Priority::Low, true],
+        'a Unix timestamp' => [f(FieldType::DateTime), 1767261600, '2026-01-01 10:00:00', true],
+        'a Z suffix' => [f(FieldType::DateTime), '2026-01-01T10:00:00Z', '2026-01-01 10:00:00', true],
+        'an offset' => [f(FieldType::DateTime), '2026-01-01T11:00:00+01:00', '2026-01-01T10:00:00Z', true],
+        'fractional seconds with an offset' => [f(FieldType::DateTime), '2026-01-01T11:00:00.5+01:00', '2026-01-01 10:00:00.500000', true],
+        'a bare date is midnight' => [f(FieldType::DateTime), '2026-01-01', '2026-01-01 00:00:00', true],
+        'json from stdClass' => [f(FieldType::Json), (object) ['b' => 1, 'a' => 2], ['a' => 2, 'b' => 1], true],
+        'json from ArrayObject' => [f(FieldType::Json), new ArrayObject(['b' => 1, 'a' => 2]), '{"a":2,"b":1}', true],
+        'json from JsonSerializable' => [f(FieldType::Json), new class implements JsonSerializable
+        {
+            public function jsonSerialize(): array
+            {
+                return ['b' => 1, 'a' => 2];
+            }
+        }, ['a' => 2, 'b' => 1], true],
+        'json sorts keys at depth' => [f(FieldType::Json), ['x' => ['b' => 1, 'a' => [['d' => 1, 'c' => 2]]]], '{"x":{"a":[{"c":2,"d":1}],"b":1}}', true],
+    ]);
+
+    it('skips rules for null', function () {
+        $rule = new class implements Rule
+        {
+            public function normalize(mixed $value): mixed
+            {
+                throw new LogicException('called');
+            }
+        };
+
+        expect((new Sameness)->normalize(f(FieldType::Text, rules: [$rule]), null, 'Customer', 'name'))->toBeNull()
+            ->and((new Sameness)->normalize(f(FieldType::Text, rules: [$rule]), '  ', 'Customer', 'name'))->toBeNull();
+    });
+
+    it('refuses an integer that does not fit', function () {
+        (new Sameness)->normalize(f(FieldType::Integer), '9223372036854775808', 'Customer', 'n');
+    })->throws(UnreadableValue::class);
+
+    it('counts null as empty even where it may not be null', function () {
+        expect((new Sameness)->isEmpty(f(FieldType::Text, false), null))->toBeTrue();
+    });
+
+    it('reads every type default key', function (string $key, FieldType $type) {
+        $off = TypeDefaults::fromArray([$key => false]);
+
+        expect($off->enabledFor($type))->toBeFalse()
+            ->and(TypeDefaults::fromArray([])->enabledFor($type))->toBeTrue();
+
+        foreach (array_diff(['text', 'integer', 'decimal', 'boolean', 'enum', 'datetime', 'json'], [$key]) as $other) {
+            expect(TypeDefaults::fromArray([$other => false])->enabledFor($type))->toBeTrue();
+        }
+    })->with([
+        ['text', FieldType::Text],
+        ['integer', FieldType::Integer],
+        ['decimal', FieldType::Decimal],
+        ['boolean', FieldType::Boolean],
+        ['enum', FieldType::Enum],
+        ['datetime', FieldType::DateTime],
+        ['json', FieldType::Json],
+    ]);
 });

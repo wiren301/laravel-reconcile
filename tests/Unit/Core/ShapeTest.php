@@ -16,3 +16,8 @@ it('shows a composite key joined and pairs on its JSON form', function () {
     $key = new ItemKey(['NL', '1234AB']);
     expect((string) $key)->toBe('NL,1234AB')->and($key->id())->toBe('["NL","1234AB"]');
 });
+
+it('keeps integer key values', function () {
+    $key = new ItemKey([7, 'a']);
+    expect((string) $key)->toBe('7,a')->and($key->id())->toBe('[7,"a"]');
+});
