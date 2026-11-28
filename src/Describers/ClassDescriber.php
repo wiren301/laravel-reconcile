@@ -24,6 +24,7 @@ use phpDocumentor\Reflection\Types\Integer;
 use phpDocumentor\Reflection\Types\Object_;
 use phpDocumentor\Reflection\Types\String_;
 use ReflectionClass;
+use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionParameter;
 use ReflectionProperty;
@@ -61,7 +62,13 @@ final class ClassDescriber implements Describer, Rebuilds
         }
 
         $reflection = new ReflectionClass($class);
+
+        if ($reflection->isEnum() || $reflection->isAbstract()) {
+            throw CannotDescribe::class($class, $reflection->isEnum() ? 'an enum is a value, not a record' : 'an abstract class cannot be rebuilt');
+        }
+
         $constructor = $reflection->getConstructor();
+        $this->guardPublicProperties($reflection, $constructor);
         $fields = [];
         $key = [];
 
@@ -90,6 +97,26 @@ final class ClassDescriber implements Describer, Rebuilds
     public function rebuild(MergePlan $plan): object
     {
         return $this->build($plan->keep, $plan->other, $plan->taken()->all(), 0);
+    }
+
+    /**
+     * @param  ReflectionClass<object>  $class
+     */
+    private function guardPublicProperties(ReflectionClass $class, ?ReflectionMethod $constructor): void
+    {
+        $promoted = [];
+
+        foreach ($constructor?->getParameters() ?? [] as $parameter) {
+            if ($parameter->isPromoted()) {
+                $promoted[] = $parameter->getName();
+            }
+        }
+
+        foreach ($class->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
+            if (! $property->isStatic() && ! in_array($property->getName(), $promoted, true)) {
+                throw CannotDescribe::field($class->getName(), $property->getName(), 'it is a public property that is not a promoted constructor property');
+            }
+        }
     }
 
     /**
@@ -354,7 +381,7 @@ final class ClassDescriber implements Describer, Rebuilds
             $field->type === FieldType::Record && $keepValue instanceof Snapshot && $otherValue instanceof Snapshot => $this->build($keepValue, $otherValue, $mine, $depth + 1),
             $field->type === FieldType::RecordList => $this->rebuildRecordList($field, $keep, $other, $mine, $depth),
             $field->type === FieldType::ValueList => $this->rebuildValueList($field, $keep, $mine, $depth),
-            default => $this->read($this->sourceOf($keep), $field->name),
+            default => throw CannotDescribe::field($keep->shape->name, $mine[0]->path(), 'a taken change cannot be applied to it'),
         };
     }
 
@@ -371,7 +398,7 @@ final class ClassDescriber implements Describer, Rebuilds
             $key = $change->segments[$depth + 1];
 
             if (! $key instanceof ItemKey) {
-                continue;
+                throw CannotDescribe::field($keep->shape->name, $change->path(), 'a taken change in a list has no item key');
             }
 
             if (count($change->segments) === $depth + 2) {
@@ -413,9 +440,11 @@ final class ClassDescriber implements Describer, Rebuilds
         $values = $this->items($keep->value($field->name));
 
         foreach ($mine as $change) {
-            if ($change->kind === ChangeKind::Added && count($change->segments) === $depth + 2) {
-                $values[] = $change->new;
+            if ($change->kind !== ChangeKind::Added || count($change->segments) !== $depth + 2) {
+                throw CannotDescribe::field($keep->shape->name, $change->path(), 'only an added value can be taken in a list of values');
             }
+
+            $values[] = $change->new;
         }
 
         return $this->wrap($this->read($this->sourceOf($keep), $field->name), $values);

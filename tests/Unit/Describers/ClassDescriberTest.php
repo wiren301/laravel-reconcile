@@ -3,13 +3,17 @@
 use IonDonos\Reconcile\Describers\ClassDescriber;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Rules\IgnoreCase;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\AbstractData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AliasedListData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\BareArrayData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CollectionData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\ContractData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\ExtraPropertyData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\FloatKeyData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\KeylessListData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\MixedData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\NoConstructorData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\NullableKeyData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\NullableListData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
@@ -17,6 +21,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Classes\ParamDocData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\PostalData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\PureEnumData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\SelfReferencingData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\Suit;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\UnionData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\UnpromotedData;
 
@@ -38,11 +43,14 @@ it('collects a composite key in declaration order', function () {
     expect((new ClassDescriber)->shape(PostalData::class)->key)->toBe(['country', 'zip']);
 });
 
-it('refuses a class it cannot describe, naming class and property', function (string $class, string $property) {
-    expect(fn () => (new ClassDescriber)->shape($class))->toThrow(CannotDescribe::class, $property);
+it('refuses a class it cannot describe, naming class and property', function (string $class, string $mention) {
+    expect(fn () => (new ClassDescriber)->shape($class))
+        ->toThrow(CannotDescribe::class, $class)
+        ->and(fn () => (new ClassDescriber)->shape($class))->toThrow(CannotDescribe::class, $mention);
 })->with([
     [MixedData::class, 'value'], [UnionData::class, 'value'], [BareArrayData::class, 'items'],
     [KeylessListData::class, 'items'], [NullableListData::class, 'items'], [PureEnumData::class, 'suit'],
     [SelfReferencingData::class, 'parent'], [UnpromotedData::class, 'value'], [NullableKeyData::class, 'id'],
-    [FloatKeyData::class, 'id'],
+    [FloatKeyData::class, 'id'], [ExtraPropertyData::class, 'extra'], [NoConstructorData::class, 'name'],
+    [AbstractData::class, 'abstract'], [ContractData::class, 'no describer'], [Suit::class, 'enum'],
 ]);
