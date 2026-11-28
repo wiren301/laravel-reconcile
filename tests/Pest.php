@@ -8,6 +8,10 @@ use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\Shape;
 use IonDonos\Reconcile\Core\Snapshot;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
+use IonDonos\Reconcile\Tests\Fixtures\Status;
 use IonDonos\Reconcile\Tests\TestCase;
 
 uses(TestCase::class)->in('Feature');
@@ -87,4 +91,21 @@ function kinds(ChangeSet $changes): array
     }
 
     return $kinds;
+}
+
+/**
+ * @param  list<OrderData>  $orders
+ * @param  list<string>  $tags
+ */
+function customerData(
+    string $name = 'Jan',
+    ?string $email = null,
+    ?int $age = null,
+    ?AddressData $address = null,
+    array $orders = [],
+    array $tags = [],
+    ?Status $status = null,
+    ?DateTimeImmutable $bornOn = null,
+): CustomerData {
+    return new CustomerData($name, $email, $age, $address, $orders, $tags, $status, $bornOn, []);
 }
