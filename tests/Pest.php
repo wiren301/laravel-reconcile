@@ -8,6 +8,7 @@ use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\Shape;
 use IonDonos\Reconcile\Core\Snapshot;
+use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
@@ -108,4 +109,29 @@ function customerData(
     ?DateTimeImmutable $bornOn = null,
 ): CustomerData {
     return new CustomerData($name, $email, $age, $address, $orders, $tags, $status, $bornOn, []);
+}
+
+/**
+ * @param  class-string  $class
+ * @return list<string>
+ */
+function fieldNames(string $class): array
+{
+    return array_map(fn (Field $field): string => $field->name, Reconcile::shape($class)->fields);
+}
+
+/**
+ * @return array{name: string, slug: string, email: string|null, region: string}
+ */
+function vendorRow(?string $name = null, ?string $slug = null, ?string $email = null, string $region = 'north'): array
+{
+    static $counter = 0;
+    $counter++;
+
+    return [
+        'name' => $name ?? 'Vendor '.$counter,
+        'slug' => $slug ?? 'vendor-'.$counter,
+        'email' => $email,
+        'region' => $region,
+    ];
 }

@@ -1,0 +1,66 @@
+<?php
+
+use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Eloquent\ModelDescriber;
+use IonDonos\Reconcile\Eloquent\Reconciliation;
+use IonDonos\Reconcile\Eloquent\Retire;
+use IonDonos\Reconcile\Facades\Reconcile;
+use IonDonos\Reconcile\Tests\Fixtures\Models\AccountEntry;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
+use IonDonos\Reconcile\Tests\Fixtures\Status;
+
+it('takes a model\'s fields from its columns, leaving out keys, timestamps and hidden ones', function () {
+    expect(fieldNames(Customer::class))->toBe(['name', 'nickname', 'email', 'phone', 'vip', 'status', 'born_on', 'settings', 'private_note', 'merged_into_id']);
+});
+
+it('leaves out the mark column and ignored ones, and brings back an included hidden one', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id')->ignore('phone')->include('secret');
+    expect(fieldNames(Customer::class))->toBe(['name', 'nickname', 'email', 'vip', 'status', 'born_on', 'settings', 'secret', 'private_note']);
+});
+
+it('types fields from casts first, then columns', function () {
+    $shape = Reconcile::shape(Customer::class);
+    expect($shape->field('vip')->type)->toBe(FieldType::Boolean)
+        ->and($shape->field('status')->enum)->toBe(Status::class)
+        ->and($shape->field('born_on')->type)->toBe(FieldType::DateTime)
+        ->and($shape->field('settings')->type)->toBe(FieldType::Json)
+        ->and($shape->field('name')->nullable)->toBeFalse()
+        ->and(Reconcile::shape(AccountEntry::class)->field('amount')->type)->toBe(FieldType::Integer);
+});
+
+it('reads stored values, not accessors or custom casts', function () {
+    $customer = Customer::create(['name' => 'jan', 'nickname' => 'jj']);
+    $snapshot = app(ModelDescriber::class)->snapshot($customer->fresh());
+    expect($snapshot->value('name'))->toBe('jan')->and($snapshot->value('nickname'))->toBe('jj');
+});
+
+it('reads built-in and enum casts through the model', function () {
+    $customer = Customer::create(['name' => 'jan', 'vip' => true, 'status' => Status::Active, 'settings' => ['a' => 1], 'private_note' => 'hi']);
+    $snapshot = app(ModelDescriber::class)->snapshot($customer->fresh());
+    expect($snapshot->value('vip'))->toBeTrue()
+        ->and($snapshot->value('status'))->toBe(Status::Active)
+        ->and($snapshot->value('settings'))->toBe(['a' => 1])
+        ->and($snapshot->value('private_note'))->toBe('hi')
+        ->and($snapshot->value('born_on'))->toBeNull();
+});
+
+it('compares encrypted values after decryption', function () {
+    [$a, $b] = [Customer::create(['name' => 'a', 'private_note' => 'hello']), Customer::create(['name' => 'a', 'private_note' => 'hello'])];
+    expect(Reconcile::diff($a->fresh(), $b->fresh())->find('private_note'))->toBeNull();
+});
+
+it('finds no change for case and spaces in an email', function () {
+    [$a, $b] = [Customer::create(['name' => 'a', 'email' => 'Jan@X.nl ']), Customer::create(['name' => 'a', 'email' => 'jan@x.nl'])];
+    expect(Reconcile::diff($a->fresh(), $b->fresh())->isEmpty())->toBeTrue();
+});
+
+it('compares a model without the trait by its fields', function () {
+    expect(paths(Reconcile::diff(Tag::create(['name' => 'a']), Tag::create(['name' => 'b']))))->toBe(['name']);
+});
+
+it('supports a model by instance or class name only', function () {
+    expect(app(ModelDescriber::class)->supports(Customer::class))->toBeTrue()
+        ->and(app(ModelDescriber::class)->supports(new Customer))->toBeTrue()
+        ->and(app(ModelDescriber::class)->supports(stdClass::class))->toBeFalse();
+});

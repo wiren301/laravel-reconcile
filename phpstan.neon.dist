@@ -5,3 +5,7 @@ parameters:
     level: max
     paths:
         - src
+    ignoreErrors:
+        -
+            identifier: trait.unused
+            path: src/Eloquent/Reconcilable.php

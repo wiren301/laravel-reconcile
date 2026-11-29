@@ -2,12 +2,27 @@
 
 namespace IonDonos\Reconcile\Tests;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Foundation\Application;
 use IonDonos\Reconcile\ReconcileServiceProvider;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Account;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use Orchestra\Testbench\TestCase as Orchestra;
 
 abstract class TestCase extends Orchestra
 {
+    protected function tearDown(): void
+    {
+        Customer::$configure = null;
+        Vendor::$configure = null;
+        Account::$configure = null;
+        Relation::morphMap([], false);
+        Relation::requireMorphMap(false);
+
+        parent::tearDown();
+    }
+
     /**
      * @param  Application  $app
      * @return array<int, class-string>
