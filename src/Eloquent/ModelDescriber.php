@@ -2,10 +2,17 @@
 
 namespace IonDonos\Reconcile\Eloquent;
 
-use Closure;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Database\Eloquent\Relations\MorphOneOrMany;
+use Illuminate\Database\Eloquent\Relations\Pivot;
 use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Core\Rule;
 use IonDonos\Reconcile\Core\Shape;
 use IonDonos\Reconcile\Core\Snapshot;
 use IonDonos\Reconcile\Describers\Describer;
@@ -18,10 +25,13 @@ final class ModelDescriber implements Describer, SnapshotsPairs
     /** @var array<class-string<Model>, Shape> */
     private array $shapes = [];
 
+    /** @var array<class-string<Model>, list<Field>> */
+    private array $columnFields = [];
+
     /** @var array<class-string<Model>, Reconciliation> */
     private array $settings = [];
 
-    public function __construct(private readonly SchemaCache $schema) {}
+    public function __construct(private readonly SchemaCache $schema, private readonly RelationLists $lists) {}
 
     public function supports(object|string $subject): bool
     {
@@ -60,33 +70,72 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             throw CannotDescribe::noDescriber($subject::class);
         }
 
-        $shape = $this->shape($subject::class);
-        $attributes = $subject->getAttributes();
-        $casts = $subject->getCasts();
-        $values = [];
+        $values = $this->columnValues($subject);
 
-        foreach ($shape->fields as $field) {
-            $raw = $attributes[$field->name] ?? null;
-            $cast = $casts[$field->name] ?? null;
-
-            $values[$field->name] = $raw !== null && is_string($cast) && CastTypes::fieldType($cast) !== null
-                ? $this->cast($subject, $field->name, $raw)
-                : $raw;
+        foreach ($this->relationFields($subject) as $field) {
+            $values[$field->name] = $this->lists->load($subject, $field);
         }
 
-        return new Snapshot($shape, $values, $subject);
+        return new Snapshot($this->shape($subject::class), $values, $subject);
     }
 
     public function snapshotPair(object $a, object $b): array
     {
-        return [$this->snapshot($a), $this->snapshot($b)];
+        if (! $a instanceof Model || ! $b instanceof Model) {
+            throw CannotDescribe::noDescriber($a instanceof Model ? $b::class : $a::class);
+        }
+
+        $left = $this->columnValues($a);
+        $right = $this->columnValues($b);
+
+        foreach ($this->relationFields($a) as $field) {
+            [$left[$field->name], $right[$field->name]] = $this->lists->loadPair($a, $b, $field);
+        }
+
+        return [new Snapshot($this->shape($a::class), $left, $a), new Snapshot($this->shape($b::class), $right, $b)];
     }
 
     private function describe(Model $model): Shape
     {
+        $fields = $this->columnFields($model);
+
+        foreach ($this->settings($model)->relations() as $relation) {
+            $fields[] = $this->relationField($model, $relation);
+        }
+
+        return new Shape($model::class, $fields);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function columnValues(Model $model): array
+    {
+        return CastTypes::read($model, array_map(fn (Field $field): string => $field->name, $this->columnFields($model)));
+    }
+
+    /**
+     * @return list<Field>
+     */
+    private function relationFields(Model $model): array
+    {
+        return array_slice($this->shape($model::class)->fields, count($this->columnFields($model)));
+    }
+
+    /**
+     * @return list<Field>
+     */
+    private function columnFields(Model $model): array
+    {
+        return $this->columnFields[$model::class] ??= $this->describeColumns($model);
+    }
+
+    /**
+     * @return list<Field>
+     */
+    private function describeColumns(Model $model): array
+    {
         $settings = $this->settings($model);
-        $connection = $this->schema->connectionName($model);
-        $casts = $model->getCasts();
 
         $left = array_diff(
             [$model->getKeyName(), $settings->markColumn(), ...$settings->ignored()],
@@ -104,32 +153,89 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         $left = [...$left, ...array_diff($model->getHidden(), $settings->included())];
         $fields = [];
 
-        foreach ($this->schema->columns($connection, $model->getTable()) as $column) {
-            $name = $column['name'];
-
-            if (in_array($name, $left, true)) {
-                continue;
+        foreach ($this->schema->columns($this->schema->connectionName($model), $model->getTable()) as $column) {
+            if (! in_array($column['name'], $left, true)) {
+                $fields[] = $this->columnField($model, $column, $settings->rulesFor($column['name']));
             }
-
-            $cast = $casts[$name] ?? null;
-            $castType = is_string($cast) ? CastTypes::fieldType($cast) : null;
-            $type = $castType ?? ColumnTypes::fieldType($column['type_name'], $column['type']);
-
-            $fields[] = new Field(
-                $name,
-                $type,
-                $column['nullable'],
-                $settings->rulesFor($name),
-                enum: $type === FieldType::Enum && is_string($cast) && is_a($cast, \BackedEnum::class, true) ? $cast : null,
-            );
         }
 
-        return new Shape($model::class, $fields);
+        return $fields;
     }
 
-    private function cast(Model $model, string $column, mixed $raw): mixed
+    private function relationField(Model $model, RelationSettings $settings): Field
     {
-        return Closure::bind(fn (): mixed => $this->castAttribute($column, $raw), $model, Model::class)();
+        $name = $settings->name;
+        $relation = RelationLists::resolve($model, $name);
+
+        if ($settings->pairOn !== null && ! $relation instanceof HasMany && ! $relation instanceof MorphMany) {
+            throw CannotDescribe::field($model::class, $name, 'only a has-many or morph-many relation can pair on columns');
+        }
+
+        if ($relation instanceof BelongsToMany) {
+            $key = $relation->getRelatedPivotKeyName();
+            $columns = [$key];
+
+            foreach ($relation->getPivotColumns() as $column) {
+                $columns[] = is_string($column) ? $column : throw CannotDescribe::field($model::class, $name, 'it selects a pivot column by an expression');
+            }
+
+            $fields = $this->namedFields($model, $name, $relation->newPivot(), $this->schema->connectionName($relation->getRelated()), array_values(array_unique($columns)));
+
+            return new Field($name, FieldType::RecordList, false, shape: new Shape($relation->getTable(), $fields, [$key]));
+        }
+
+        $related = $relation->getRelated();
+        $link = [$relation->getForeignKeyName(), ...$relation instanceof MorphOneOrMany ? [$relation->getMorphType()] : []];
+        $fields = array_values(array_filter($this->columnFields($related), fn (Field $field): bool => ! in_array($field->name, $link, true)));
+
+        if ($relation instanceof HasOne || $relation instanceof MorphOne) {
+            return new Field($name, FieldType::Record, true, shape: new Shape($related::class, $fields));
+        }
+
+        $key = $settings->pairOn ?? [$related->getKeyName()];
+
+        if ($key === []) {
+            throw CannotDescribe::field($model::class, $name, 'it names no column to pair on');
+        }
+
+        $missing = array_values(array_diff($key, array_map(fn (Field $field): string => $field->name, $fields)));
+        $fields = [...$this->namedFields($model, $name, $related, $this->schema->connectionName($related), $missing), ...$fields];
+
+        return new Field($name, FieldType::RecordList, false, shape: new Shape($related::class, $fields, $key));
+    }
+
+    /**
+     * @param  list<string>  $names
+     * @return list<Field>
+     */
+    private function namedFields(Model $model, string $relation, Model $row, string $connection, array $names): array
+    {
+        $columns = array_column($this->schema->columns($connection, $row->getTable()), null, 'name');
+        $rules = $row instanceof Pivot ? null : $this->settings($row);
+
+        return array_map(fn (string $name): Field => $this->columnField(
+            $row,
+            $columns[$name] ?? throw CannotDescribe::field($model::class, $relation, sprintf('%s has no column %s', $row->getTable(), $name)),
+            $rules?->rulesFor($name) ?? [],
+        ), $names);
+    }
+
+    /**
+     * @param  array{name: string, type: string, type_name: string, nullable: bool}  $column
+     * @param  list<Rule>  $rules
+     */
+    private function columnField(Model $model, array $column, array $rules): Field
+    {
+        $cast = $model->getCasts()[$column['name']] ?? null;
+        $type = (is_string($cast) ? CastTypes::fieldType($cast) : null) ?? ColumnTypes::fieldType($column['type_name'], $column['type']);
+
+        return new Field(
+            $column['name'],
+            $type,
+            $column['nullable'],
+            $rules,
+            enum: $type === FieldType::Enum && is_string($cast) && is_a($cast, \BackedEnum::class, true) ? $cast : null,
+        );
     }
 
     /**

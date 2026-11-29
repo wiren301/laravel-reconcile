@@ -3,10 +3,12 @@
 namespace IonDonos\Reconcile\Eloquent;
 
 use BackedEnum;
+use Closure;
 use Illuminate\Database\Eloquent\Casts\AsArrayObject;
 use Illuminate\Database\Eloquent\Casts\AsCollection;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
+use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Core\FieldType;
 
 final class CastTypes
@@ -39,5 +41,29 @@ final class CastTypes
             in_array($name, ['string', 'encrypted', 'hashed'], true) => FieldType::Text,
             default => null,
         };
+    }
+
+    /**
+     * Built-in and enum casts go through the model; a custom cast's column, and any accessor, is read as stored.
+     *
+     * @param  list<string>  $columns
+     * @return array<string, mixed>
+     */
+    public static function read(Model $model, array $columns): array
+    {
+        $attributes = $model->getAttributes();
+        $casts = $model->getCasts();
+        $values = [];
+
+        foreach ($columns as $column) {
+            $raw = $attributes[$column] ?? null;
+            $cast = $casts[$column] ?? null;
+
+            $values[$column] = $raw !== null && is_string($cast) && self::fieldType($cast) !== null
+                ? Closure::bind(fn (): mixed => $model->castAttribute($column, $raw), null, Model::class)()
+                : $raw;
+        }
+
+        return $values;
     }
 }

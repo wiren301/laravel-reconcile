@@ -26,17 +26,22 @@ class ReconcileServiceProvider extends PackageServiceProvider
 
     public function packageRegistered(): void
     {
+        $this->app->scoped(Sameness::class, function (): Sameness {
+            /** @var array<string, bool> $defaults */
+            $defaults = config('reconcile.type_defaults', []);
+
+            return new Sameness(TypeDefaults::fromArray($defaults));
+        });
+
         $this->app->scoped(SchemaCache::class);
         $this->app->scoped(ModelDescriber::class);
 
         $this->app->scoped(Reconciler::class, function (Application $app): Reconciler {
-            /** @var array<string, bool> $defaults */
-            $defaults = config('reconcile.type_defaults', []);
             /** @var list<string> $configured */
             $configured = config('reconcile.describers', []);
             /** @var string $policy */
             $policy = config('reconcile.default_pick');
-            $sameness = new Sameness(TypeDefaults::fromArray($defaults));
+            $sameness = $app->make(Sameness::class);
 
             $describers = [];
 

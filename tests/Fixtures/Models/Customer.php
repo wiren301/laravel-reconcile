@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\Relations\MorphToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Query\Expression;
 use IonDonos\Reconcile\Eloquent\Reconcilable;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Rules\IgnoreCase;
@@ -28,6 +29,8 @@ class Customer extends Model
     protected $guarded = [];
 
     protected $hidden = ['secret'];
+
+    protected $attributes = ['vip' => false];
 
     public function reconcile(Reconciliation $r): Reconciliation
     {
@@ -75,10 +78,40 @@ class Customer extends Model
         return $this->hasMany(Order::class)->where('status', 'paid');
     }
 
+    /** @return HasOne<Order, $this> */
+    public function latestOrder(): HasOne
+    {
+        return $this->hasOne(Order::class)->latestOfMany();
+    }
+
     /** @return BelongsToMany<Tag, $this> */
     public function tags(): BelongsToMany
     {
         return $this->belongsToMany(Tag::class)->withPivot('role');
+    }
+
+    /** @return BelongsToMany<Tag, $this, SealedTag> */
+    public function sealedTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->using(SealedTag::class)->withPivot('role');
+    }
+
+    /** @return BelongsToMany<Tag, $this> */
+    public function computedTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->withPivot(new Expression('upper(role) as role'));
+    }
+
+    /** @return BelongsToMany<Tag, $this> */
+    public function buyerTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->wherePivot('role', 'buyer');
+    }
+
+    /** @return BelongsToMany<Tag, $this> */
+    public function ownedTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->withPivotValue('role', 'owner');
     }
 
     /** @return HasMany<Address, $this> */
