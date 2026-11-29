@@ -3,6 +3,7 @@
 namespace IonDonos\Reconcile\Eloquent;
 
 use IonDonos\Reconcile\Core\Rule;
+use IonDonos\Reconcile\Exceptions\CannotMerge;
 
 final class Reconciliation
 {
@@ -24,6 +25,11 @@ final class Reconciliation
     private ?Retire $retirement = null;
 
     private ?string $markColumn = null;
+
+    /**
+     * @param  class-string  $class
+     */
+    public function __construct(private readonly string $class) {}
 
     public function ignore(string ...$columns): self
     {
@@ -65,6 +71,10 @@ final class Reconciliation
 
     public function retire(Retire $how, ?string $markColumn = null): self
     {
+        if ($how === Retire::Mark && ($markColumn === null || $markColumn === '')) {
+            throw CannotMerge::markColumnMissing($this->class);
+        }
+
         $this->retirement = $how;
         $this->markColumn = $markColumn;
 

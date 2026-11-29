@@ -4,6 +4,7 @@ use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Eloquent\ModelDescriber;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Eloquent\Retire;
+use IonDonos\Reconcile\Exceptions\CannotMerge;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\AccountEntry;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
@@ -64,3 +65,8 @@ it('supports a model by instance or class name only', function () {
         ->and(app(ModelDescriber::class)->supports(new Customer))->toBeTrue()
         ->and(app(ModelDescriber::class)->supports(stdClass::class))->toBeFalse();
 });
+
+it('refuses retiring by mark without a mark column', function (?string $column) {
+    Customer::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, $column);
+    expect(fn () => Reconcile::shape(Customer::class))->toThrow(CannotMerge::class, Customer::class);
+})->with([null, '']);

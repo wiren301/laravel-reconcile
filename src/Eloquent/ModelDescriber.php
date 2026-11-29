@@ -37,7 +37,7 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         }
 
         $instance = new $class;
-        $reconciliation = new Reconciliation;
+        $reconciliation = new Reconciliation($class);
 
         if (method_exists($instance, 'reconcile')) {
             $configured = $instance->reconcile($reconciliation);
