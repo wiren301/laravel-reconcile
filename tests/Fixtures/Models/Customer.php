@@ -30,8 +30,6 @@ class Customer extends Model
 
     protected $hidden = ['secret'];
 
-    protected $attributes = ['vip' => false];
-
     public function reconcile(Reconciliation $r): Reconciliation
     {
         $r->rule('email', new IgnoreCase);
@@ -100,6 +98,24 @@ class Customer extends Model
     public function computedTags(): BelongsToMany
     {
         return $this->belongsToMany(Tag::class)->withPivot(new Expression('upper(role) as role'));
+    }
+
+    /** @return BelongsToMany<Tag, $this> */
+    public function stampedTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->withPivot('role')->withTimestamps();
+    }
+
+    /** @return BelongsToMany<Tag, $this> */
+    public function customStampedTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->withPivot('role')->withTimestamps('linked_at', 'relinked_at');
+    }
+
+    /** @return BelongsToMany<Tag, $this> */
+    public function datedTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->withPivot('created_at');
     }
 
     /** @return BelongsToMany<Tag, $this> */

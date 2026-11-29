@@ -95,6 +95,30 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         return [new Snapshot($this->shape($a::class), $left, $a), new Snapshot($this->shape($b::class), $right, $b)];
     }
 
+    /**
+     * The described columns as stored, without casts. A column the record was loaded without is read from the database.
+     *
+     * @return array<string, mixed>
+     */
+    public function rawValues(Model $model): array
+    {
+        $columns = array_map(fn (Field $field): string => $field->name, $this->columnFields($model));
+        $loaded = $model->getAttributes();
+        $missing = array_values(array_diff($columns, array_keys($loaded)));
+
+        if ($model->exists && $missing !== []) {
+            $loaded += $this->storedValues($model, $missing);
+        }
+
+        $values = [];
+
+        foreach ($columns as $column) {
+            $values[$column] = $loaded[$column] ?? null;
+        }
+
+        return $values;
+    }
+
     private function describe(Model $model): Shape
     {
         $fields = $this->columnFields($model);
@@ -111,7 +135,35 @@ final class ModelDescriber implements Describer, SnapshotsPairs
      */
     private function columnValues(Model $model): array
     {
-        return CastTypes::read($model, array_map(fn (Field $field): string => $field->name, $this->columnFields($model)));
+        $raw = $this->rawValues($model);
+
+        // On a copy: a class cast reads from its model's attributes and keeps its result on that model.
+        return CastTypes::read((clone $model)->setRawAttributes($raw), array_keys($raw));
+    }
+
+    /**
+     * @param  non-empty-list<string>  $columns
+     * @return array<string, mixed>
+     */
+    private function storedValues(Model $model, array $columns): array
+    {
+        $keyName = $model->getKeyName();
+        $key = $model->getRawOriginal($keyName) ?? $model->getAttributes()[$keyName] ?? null;
+
+        if ($key === null) {
+            throw CannotDescribe::field($model::class, $columns[0], sprintf('the record was loaded without it and without its %s', $keyName));
+        }
+
+        $row = $model->newQueryWithoutScopes()->toBase()->where($keyName, '=', $key)->first($columns)
+            ?? throw CannotDescribe::field($model::class, $columns[0], 'it was not loaded and the record is no longer in the database');
+
+        $values = [];
+
+        foreach ($columns as $column) {
+            $values[$column] = $row->{$column};
+        }
+
+        return $values;
     }
 
     /**
@@ -174,9 +226,12 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         if ($relation instanceof BelongsToMany) {
             $key = $relation->getRelatedPivotKeyName();
             $columns = [$key];
+            $timestamps = $relation->withTimestamps ? [$relation->createdAt(), $relation->updatedAt()] : [];
 
             foreach ($relation->getPivotColumns() as $column) {
-                $columns[] = is_string($column) ? $column : throw CannotDescribe::field($model::class, $name, 'it selects a pivot column by an expression');
+                if (! in_array($column, $timestamps, true)) {
+                    $columns[] = is_string($column) ? $column : throw CannotDescribe::field($model::class, $name, 'it selects a pivot column by an expression');
+                }
             }
 
             $fields = $this->namedFields($model, $name, $relation->newPivot(), $this->schema->connectionName($relation->getRelated()), array_values(array_unique($columns)));

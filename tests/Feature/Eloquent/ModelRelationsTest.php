@@ -1,7 +1,9 @@
 <?php
 
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\Shape;
@@ -152,7 +154,8 @@ it('gives an unsaved record no rows, not the rows without a parent', function ()
 
 it('refuses a stored record loaded without the key its rows point at', function () {
     Customer::create(['name' => 'a'])->orders()->create(['status' => 'open']);
-    expect(fn () => app(ModelDescriber::class)->snapshot(Customer::query()->firstOrFail(['name'])))->toThrow(CannotDescribe::class, 'orders');
+    $columns = array_slice(fieldNames(Customer::class), 0, 10);
+    expect(fn () => app(ModelDescriber::class)->snapshot(Customer::query()->firstOrFail($columns)))->toThrow(CannotDescribe::class, 'orders');
 });
 
 it('reads pivot columns through the casts of a custom pivot class', function () {
@@ -162,6 +165,24 @@ it('reads pivot columns through the casts of a custom pivot class', function () 
     $b->sealedTags()->attach($tag, ['role' => 'buyer']);
     expect(DB::table('customer_tag')->distinct()->count('role'))->toBe(2)
         ->and(Reconcile::diff($a, $b)->isEmpty())->toBeTrue();
+});
+
+it('leaves out the timestamps a pivot keeps for itself, whatever their names', function (string $relation, array $columns) {
+    Schema::table('customer_tag', fn (Blueprint $table) => array_map(fn (string $column) => $table->timestamp($column)->nullable(), $columns));
+    Customer::$configure = fn (Reconciliation $r) => $r->relation($relation);
+    [$a, $b, $tag] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'a']), Tag::create(['name' => 'x'])];
+    $a->{$relation}()->attach($tag, ['role' => 'buyer']);
+    $this->travel(1)->days();
+    $b->{$relation}()->attach($tag, ['role' => 'buyer']);
+    expect(DB::table('customer_tag')->distinct()->count($columns[0]))->toBe(2)
+        ->and(paths(Reconcile::diff($a, $b)))->toBe([]);
+})->with([['stampedTags', ['created_at', 'updated_at']], ['customStampedTags', ['linked_at', 'relinked_at']]]);
+
+it('keeps a pivot timestamp the model asked for by name', function () {
+    Schema::table('customer_tag', fn (Blueprint $table) => $table->timestamps());
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('datedTags');
+    $item = Reconcile::shape(Customer::class)->field('datedTags')->shape;
+    expect(array_map(fn (Field $field): string => $field->name, $item->fields))->toBe(['tag_id', 'created_at']);
 });
 
 it('loads only keys for rows that do not pair', function () {
