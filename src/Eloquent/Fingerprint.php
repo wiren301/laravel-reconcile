@@ -17,6 +17,7 @@ final readonly class Fingerprint
     {
         return hash('sha256', json_encode([
             $keep::class,
+            $this->bytes(ConnectionName::withoutSuffix($keep->getConnection()->getName() ?? '')),
             $this->record($keep, $keepSnapshot),
             $this->record($other, $otherSnapshot),
             $this->pairs($keepSnapshot, $otherSnapshot),

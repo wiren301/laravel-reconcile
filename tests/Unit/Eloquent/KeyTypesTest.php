@@ -1,0 +1,48 @@
+<?php
+
+use IonDonos\Reconcile\Eloquent\KeyTypes;
+
+it('knows which keys a column can hold', function (string $typeName, string $type, int|string $key, bool $accepted) {
+    expect(KeyTypes::accepts($typeName, $type, $key))->toBe($accepted);
+})->with([
+    'whole number' => ['int8', 'bigint', 5, true],
+    'whole number as text' => ['int8', 'bigint', '5', true],
+    'negative' => ['int8', 'bigint', '-5', true],
+    'leading zeros' => ['bigint', 'bigint(20) unsigned zerofill', '0005', true],
+    'largest PHP number' => ['int8', 'bigint', '9223372036854775807', true],
+    'smallest PHP number' => ['int8', 'bigint', '-9223372036854775808', true],
+    'one above PHP' => ['int8', 'bigint', '9223372036854775808', false],
+    'far above PHP' => ['int8', 'bigint', '99999999999999999999999', false],
+    'word' => ['int8', 'bigint', 'abc', false],
+    'number with a word' => ['bigint', 'bigint', '5abc', false],
+    'nothing' => ['int8', 'bigint', '', false],
+    'sign alone' => ['int8', 'bigint', '-', false],
+    'fraction' => ['int8', 'bigint', '1.5', false],
+    'exponent' => ['int8', 'bigint', '1e3', false],
+    'space around' => ['int8', 'bigint', ' 5', false],
+    'line end' => ['int8', 'bigint', "5\n", false],
+    'SQLite integer' => ['integer', 'integer', 'abc', false],
+    'largest int2' => ['int2', 'smallint', 32767, true],
+    'above int2' => ['int2', 'smallint', 32768, false],
+    'smallest int2' => ['int2', 'smallint', '-32768', true],
+    'below int2' => ['int2', 'smallint', '-32769', false],
+    'largest int4' => ['int4', 'integer', 2147483647, true],
+    'above int4' => ['int4', 'integer', '2147483648', false],
+    'below int4' => ['int4', 'integer', -2147483649, false],
+    'above int4, in a SQLite int' => ['int', 'int', 2147483648, true],
+    'above int4, in an unsigned MySQL int' => ['int', 'int unsigned', 4294967295, true],
+    'uuid' => ['uuid', 'uuid', '0190b0c4-1111-7aaa-8aaa-00000000000f', true],
+    'uuid in capitals' => ['uuid', 'uuid', '0190B0C4-1111-7AAA-8AAA-00000000000F', true],
+    'uuid that is too long' => ['uuid', 'uuid', '0190b0c4-1111-7aaa-8aaa-00000000000f0', false],
+    'uuid with a line end' => ['uuid', 'uuid', "0190b0c4-1111-7aaa-8aaa-00000000000f\n", false],
+    'word for a uuid' => ['uuid', 'uuid', 'abc', false],
+    'word for a uuid, type in capitals' => ['UUID', 'UUID', 'abc', false],
+    'number for a uuid' => ['uuid', 'uuid', 5, false],
+    'text' => ['varchar', 'character varying(255)', 'Zoë, [1].b', true],
+    'empty text' => ['varchar', 'varchar', '', true],
+    'number for text' => ['text', 'text', 5, true],
+    'text with a NUL byte' => ['varchar', 'character varying(255)', "a\0b", false],
+    'text that is not UTF-8' => ['bpchar', 'character(5)', "a\xff", false],
+    'bytes in a binary column' => ['binary', 'binary(16)', "a\0\xff", true],
+    'any other type' => ['inet', 'inet', 'abc', true],
+]);

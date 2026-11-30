@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Casts\AsArrayObject;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
@@ -697,20 +698,37 @@ describe('a plan from an array', function () {
         expect($data['connection'])->toBe('tenant')->and(ModelMerge::fromArray($data)->toArray())->toBe($data);
     });
 
-    it('accepts a connection name with the suffix Laravel gives it', function () {
+    it('stops when the array points at another database that holds the same rows', function () {
+        useSecondDatabase();
+        [$keep, $other] = Customer::query()->get()->all();
+        $other->orders()->create(['status' => 'open']);
+        $rows = fn (string $connection, string $table): array => DB::connection($connection)->table($table)->get()->map(fn (stdClass $row): array => (array) $row)->all();
+        foreach (['customers', 'orders'] as $table) {
+            DB::connection('second')->table($table)->insert($rows('testing', $table));
+            expect($rows('second', $table))->toBe($rows('testing', $table))->not->toBeEmpty();
+        }
+        $data = Reconcile::merge($keep, $other)->toArray();
+        expect(fn () => ModelMerge::fromArray([...$data, 'connection' => 'second']))->toThrow(StaleMerge::class);
+    });
+
+    it('accepts a connection name with the suffix Laravel gives it', function (string $suffix) {
         $file = tempnam(sys_get_temp_dir(), 'reconcile');
 
         try {
             useSecondDatabase($file);
             [$keep, $other] = [Customer::on('second')->create(['name' => 'a']), Customer::on('second')->create(['name' => 'b'])];
             $data = Reconcile::merge($keep, $other)->toArray();
-            $merge = ModelMerge::fromArray([...$data, 'connection' => 'second::write']);
+            $merge = ModelMerge::fromArray([...$data, 'connection' => 'second'.$suffix]);
         } finally {
             unlink($file);
         }
 
         expect($merge->fingerprint())->toBe($data['fingerprint']);
-    });
+    })->with([
+        'read' => '::read',
+        'write' => '::write',
+        'direct' => [fn () => method_exists(Connection::class, 'getDirectPdo') ? '::direct' : test()->markTestSkipped('This Laravel has no direct connections.')],
+    ]);
 
     it('refuses a connection that is not configured, naming both records', function (string $connection) {
         [$keep, $other] = twoCustomers();
@@ -842,6 +860,47 @@ describe('a plan from an array', function () {
         'another record twice' => [['keep' => 1, 'other' => 1], 'same'],
         'an unknown record' => [['other' => 999], 'other record is not in the database'],
     ]);
+
+    it('refuses a key the column cannot hold before it looks for the record', function (string $entry, string $type, array $keys, int|string $broken) {
+        Schema::drop('account_entries');
+        Schema::drop('accounts');
+        DB::statement("create table accounts (name varchar not null, code {$type} primary key, merged_into_id varchar)");
+        Account::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id');
+        $data = Reconcile::merge(Account::create(['code' => $keys[0], 'name' => 'a']), Account::create(['code' => $keys[1], 'name' => 'b']))->toArray();
+        expect(ModelMerge::fromArray($data)->toArray())->toBe($data);
+        DB::enableQueryLog();
+        expect(fn () => ModelMerge::fromArray([...$data, $entry => $broken]))->toThrow(function (CannotMerge $e) use ($entry) {
+            expect($e->getMessage())->toBe('Cannot read a merge of '.Account::class." from this array: its {$entry} is not a key that the column can hold.");
+        })->and(collect(DB::getQueryLog())->pluck('query')->filter(fn (string $query): bool => str_contains($query, 'from "accounts"')))->toBeEmpty();
+    })->with(['keep', 'other'])->with([
+        'a word for a number' => ['integer', [1, 2], 'secret'],
+        'nothing for a number' => ['integer', [1, 2], ''],
+        'a number PHP cannot hold' => ['integer', [1, 2], '99999999999999999999999'],
+        'a number the column cannot hold' => ['int4', [1, 2], 2147483648],
+        'a word for a uuid' => ['uuid', ['0190b0c4-1111-7aaa-8aaa-000000000001', '0190b0c4-1111-7aaa-8aaa-000000000002'], 'secret'],
+        'a NUL byte' => ['varchar', ['a', 'b'], "b\0secret"],
+        'bytes that are not UTF-8' => ['varchar', ['a', 'b'], "secret\xff"],
+    ]);
+
+    it('reads the type of the key column on the connection of the plan', function () {
+        useSecondDatabase();
+        Schema::drop('account_entries');
+        Schema::drop('accounts');
+        DB::statement('create table accounts (code integer primary key, name varchar not null, merged_into_id integer)');
+        Schema::connection('second')->drop('account_entries');
+        Schema::connection('second')->drop('accounts');
+        DB::connection('second')->statement('create table accounts (code varchar primary key, name varchar not null, merged_into_id varchar)');
+        Account::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id');
+        $data = Reconcile::merge(Account::on('second')->create(['code' => 'a', 'name' => 'a']), Account::on('second')->create(['code' => 'b', 'name' => 'b']))->toArray();
+        expect(ModelMerge::fromArray($data)->toArray())->toBe($data);
+    });
+
+    it('names the class once it is known', function (string $entry) {
+        $data = Reconcile::merge(...twoCustomers())->toArray();
+        unset($data[$entry]);
+        expect(fn () => ModelMerge::fromArray($data))
+            ->toThrow(CannotMerge::class, 'Cannot read a merge of '.Customer::class." from this array: its {$entry} is missing or of the wrong type.");
+    })->with(['connection', 'keep', 'other', 'fingerprint', 'picks']);
 
     it('names the entry that is missing', function () {
         expect(fn () => ModelMerge::fromArray([]))->toThrow(CannotMerge::class, 'class')

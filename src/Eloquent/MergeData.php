@@ -39,7 +39,7 @@ final readonly class MergeData
         $picks = $data['picks'] ?? null;
 
         if (! is_string($class)) {
-            throw CannotMerge::unreadableEntry('class');
+            throw CannotMerge::unreadableEntry(null, 'class');
         }
 
         if (! is_a($class, Model::class, true) || ! $container->make(ModelDescriber::class)->supports($class)) {
@@ -48,30 +48,49 @@ final readonly class MergeData
 
         // Laravel would read an empty name as the default connection.
         if (! is_string($connection) || $connection === '') {
-            throw CannotMerge::unreadableEntry('connection');
+            throw CannotMerge::unreadableEntry($class, 'connection');
         }
 
         if (! is_int($keep) && ! is_string($keep)) {
-            throw CannotMerge::unreadableEntry('keep');
+            throw CannotMerge::unreadableEntry($class, 'keep');
         }
 
         if (! is_int($other) && ! is_string($other)) {
-            throw CannotMerge::unreadableEntry('other');
+            throw CannotMerge::unreadableEntry($class, 'other');
         }
 
         if (! is_string($fingerprint)) {
-            throw CannotMerge::unreadableEntry('fingerprint');
+            throw CannotMerge::unreadableEntry($class, 'fingerprint');
         }
 
         if (! is_array($picks)) {
-            throw CannotMerge::unreadableEntry('picks');
+            throw CannotMerge::unreadableEntry($class, 'picks');
         }
 
         if (! self::isConnection($connection, $container)) {
             throw CannotMerge::unknownConnection($class, $keep, $other, $connection);
         }
 
+        $model = (new $class)->setConnection($connection);
+
+        foreach (['keep' => $keep, 'other' => $other] as $entry => $key) {
+            if (! self::fitsKeyColumn($model, $key, $container->make(SchemaCache::class))) {
+                throw CannotMerge::impossibleKey($class, $entry);
+            }
+        }
+
         return new self($class, $connection, $keep, $other, $fingerprint, $picks);
+    }
+
+    private static function fitsKeyColumn(Model $model, int|string $key, SchemaCache $schema): bool
+    {
+        foreach ($schema->columns($schema->connectionName($model), $model->getTable()) as $column) {
+            if ($column['name'] === $model->getKeyName()) {
+                return KeyTypes::accepts($column['type_name'], $column['type'], $key);
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -80,9 +99,8 @@ final readonly class MergeData
     private static function isConnection(string $name, Container $container): bool
     {
         $configured = $container->make(Repository::class)->get('database.connections');
-        $base = preg_replace('/::(read|write|direct)$/', '', $name);
 
         return isset($container->make(DatabaseManager::class)->getConnections()[$name])
-            || (is_array($configured) && is_array($configured[$base] ?? null));
+            || (is_array($configured) && is_array($configured[ConnectionName::withoutSuffix($name)] ?? null));
     }
 }

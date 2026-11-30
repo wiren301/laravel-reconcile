@@ -49,9 +49,22 @@ final class CannotMerge extends ReconcileException
         return new self(sprintf('Cannot merge %s: it is not a model class.', $class));
     }
 
-    public static function unreadableEntry(string $entry): self
+    /**
+     * @param  string|null  $class  null when the class itself is the entry that can't be read
+     */
+    public static function unreadableEntry(?string $class, string $entry): self
     {
-        return new self(sprintf('Cannot read a merge from this array: its %s is missing or of the wrong type.', $entry));
+        return self::badEntry($class, $entry, 'missing or of the wrong type');
+    }
+
+    public static function impossibleKey(string $class, string $entry): self
+    {
+        return self::badEntry($class, $entry, 'not a key that the column can hold');
+    }
+
+    private static function badEntry(?string $class, string $entry, string $problem): self
+    {
+        return new self(sprintf('Cannot read a merge%s from this array: its %s is %s.', $class === null ? '' : ' of '.$class, $entry, $problem));
     }
 
     private static function because(string $keepClass, int|string|null $keepKey, string $otherClass, int|string|null $otherKey, string $reason): self

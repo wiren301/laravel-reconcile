@@ -66,7 +66,9 @@ final readonly class ModelMerge
     }
 
     /**
-     * Rebuilds a plan from toArray(), from the records as they are stored now.
+     * Rebuilds a plan from toArray(), from the records as they are stored now. The array is trusted input: keep it on
+     * the server or sign it, and check yourself who may merge these records. The fingerprint only detects stale data,
+     * it doesn't prove where the array came from.
      *
      * @param  array<array-key, mixed>  $data
      */
