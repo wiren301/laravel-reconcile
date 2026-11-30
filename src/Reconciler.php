@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile;
 
+use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Core\ChangeSet;
 use IonDonos\Reconcile\Core\Diff;
 use IonDonos\Reconcile\Core\MergePlan;
@@ -12,6 +13,8 @@ use IonDonos\Reconcile\Core\Snapshot;
 use IonDonos\Reconcile\Describers\DescriberRegistry;
 use IonDonos\Reconcile\Describers\Rebuilds;
 use IonDonos\Reconcile\Describers\SnapshotsPairs;
+use IonDonos\Reconcile\Eloquent\ModelDescriber;
+use IonDonos\Reconcile\Eloquent\ModelMerge;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\ClassMismatch;
 
@@ -35,8 +38,19 @@ final readonly class Reconciler
         return (new Diff($this->sameness))->between($a, $b);
     }
 
-    public function merge(object $keep, object $other): ObjectMerge
+    /**
+     * @return ($keep is Model ? ModelMerge : ObjectMerge)
+     */
+    public function merge(object $keep, object $other): ObjectMerge|ModelMerge
     {
+        if ($keep instanceof Model && $other instanceof Model) {
+            $describer = $this->describers->for($keep);
+
+            if ($describer instanceof ModelDescriber) {
+                return ModelMerge::plan($keep, $other, $describer, $this->sameness, $this->policy);
+            }
+        }
+
         [$a, $b] = $this->snapshots($keep, $other);
         $rebuilds = $this->describers->for($keep);
 

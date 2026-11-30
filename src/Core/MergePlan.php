@@ -75,18 +75,27 @@ final class MergePlan
     }
 
     /**
-     * @param  array<string, string>  $picks
+     * @param  array<array-key, mixed>  $picks  path to choice, as picks() gives them
      */
     public function withPicks(array $picks): self
     {
-        $plan = $this;
+        $changes = [];
 
-        foreach ($picks as $path => $value) {
-            $choice = Choice::tryFrom($value) ?? throw InvalidPick::because((string) $path, 'unknown choice');
-            $plan = $plan->pick((string) $path, $choice);
+        foreach ($this->changes as $change) {
+            $changes[$change->path()] = $change;
         }
 
-        return $plan;
+        $choices = $this->choices;
+
+        foreach ($picks as $path => $value) {
+            $path = (string) $path;
+            $change = $changes[$path] ?? throw InvalidPick::because($path, 'no such change');
+            $choice = Choice::read($value, $path);
+            self::guard($change, $choice);
+            $choices[$path] = $choice;
+        }
+
+        return new self($this->keep, $this->other, $this->changes, $choices);
     }
 
     public function taken(): ChangeSet

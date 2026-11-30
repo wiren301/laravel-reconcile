@@ -8,4 +8,49 @@ final class CannotMerge extends ReconcileException
     {
         return new self(sprintf('%s: retire(Retire::Mark) needs a mark column.', $class));
     }
+
+    public static function differentClasses(string $keepClass, int|string|null $keepKey, string $otherClass, int|string|null $otherKey): self
+    {
+        return self::because($keepClass, $keepKey, $otherClass, $otherKey, 'they are of different classes');
+    }
+
+    public static function differentConnections(string $class, int|string|null $keepKey, int|string|null $otherKey): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, 'they are on different database connections');
+    }
+
+    public static function notStored(string $class, int|string|null $keepKey, int|string|null $otherKey, string $side): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('the %s record is not in the database', $side));
+    }
+
+    public static function sameRecord(string $class, int|string $keepKey, int|string $otherKey): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, 'they are the same record');
+    }
+
+    public static function retired(string $class, int|string $keepKey, int|string $otherKey, string $side): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('the %s record is already retired', $side));
+    }
+
+    public static function noRetirement(string $class, int|string $keepKey, int|string $otherKey): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, 'the model has no soft deletes, so it must say how to retire the other record, with retire(Retire::Mark) or retire(Retire::Delete)');
+    }
+
+    public static function notAModel(string $class): self
+    {
+        return new self(sprintf('Cannot merge %s: it is not a model class.', $class));
+    }
+
+    public static function unreadableEntry(string $entry): self
+    {
+        return new self(sprintf('Cannot read a merge from this array: its %s is missing or of the wrong type.', $entry));
+    }
+
+    private static function because(string $keepClass, int|string|null $keepKey, string $otherClass, int|string|null $otherKey, string $reason): self
+    {
+        return new self(sprintf('Cannot merge %s %s into %s %s: %s.', $otherClass, $otherKey ?? '(no key)', $keepClass, $keepKey ?? '(no key)', $reason));
+    }
 }

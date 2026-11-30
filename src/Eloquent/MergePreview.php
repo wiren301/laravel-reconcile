@@ -1,0 +1,57 @@
+<?php
+
+namespace IonDonos\Reconcile\Eloquent;
+
+use IonDonos\Reconcile\Core\ChangeSet;
+
+/**
+ * What a merge would do. Every named relation is in $moving, $staying and $paired, also when it has nothing there.
+ */
+final readonly class MergePreview
+{
+    /**
+     * @param  ChangeSet  $fields  the record's own fields, without its relations
+     * @param  array<string, string>  $fieldChoices  path to choice
+     * @param  array<string, list<string>>  $moving  relation to the keys of the rows that move
+     * @param  array<string, list<array{key: string, reason: string}>>  $staying  rows left on the other record; the reason is "picked" or "paired"
+     * @param  array<string, list<array{key: string, choice: string, changes: ChangeSet}>>  $paired  rows both records have; the choice is "leave" or "delete"
+     * @param  list<object>  $conflicts
+     * @param  list<object>  $notes
+     * @param  array<string, mixed>  $uniqueMoves
+     */
+    public function __construct(
+        public ChangeSet $fields,
+        public array $fieldChoices,
+        public array $moving,
+        public array $staying,
+        public array $paired,
+        public array $conflicts = [],
+        public array $notes = [],
+        public array $uniqueMoves = [],
+    ) {}
+
+    public function isBlocked(): bool
+    {
+        return $this->conflicts !== [];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        return [
+            'fields' => $this->fields->toArray(),
+            'fieldChoices' => $this->fieldChoices,
+            'moving' => $this->moving,
+            'staying' => $this->staying,
+            'paired' => array_map(fn (array $rows): array => array_map(
+                fn (array $row): array => ['key' => $row['key'], 'choice' => $row['choice'], 'changes' => $row['changes']->toArray()],
+                $rows,
+            ), $this->paired),
+            'conflicts' => $this->conflicts,
+            'notes' => $this->notes,
+            'uniqueMoves' => $this->uniqueMoves,
+        ];
+    }
+}

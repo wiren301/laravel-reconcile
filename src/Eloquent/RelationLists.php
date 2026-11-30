@@ -227,9 +227,11 @@ final readonly class RelationLists
             ? $relation->newPivotStatement()->where($relation->getForeignPivotKeyName(), '=', $key)
             : $relation->getRelated()->newQueryWithoutScopes()->toBase()->where($relation->getForeignKeyName(), '=', $key);
 
-        return $relation instanceof MorphOneOrMany || $relation instanceof MorphToMany
-            ? $query->where($relation->getMorphType(), '=', $relation->getMorphClass())
-            : $query;
+        if ($relation instanceof MorphOneOrMany || $relation instanceof MorphToMany) {
+            $query->where($relation->getMorphType(), '=', $relation->getMorphClass());
+        }
+
+        return $query->useWritePdo();
     }
 
     /**

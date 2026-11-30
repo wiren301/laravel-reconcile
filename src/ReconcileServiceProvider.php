@@ -36,11 +36,17 @@ class ReconcileServiceProvider extends PackageServiceProvider
         $this->app->scoped(SchemaCache::class);
         $this->app->scoped(ModelDescriber::class);
 
+        $this->app->scoped(PickPolicy::class, function (Application $app): PickPolicy {
+            /** @var string $configured */
+            $configured = config('reconcile.default_pick');
+            $policy = $app->make($configured);
+
+            return $policy instanceof PickPolicy ? $policy : throw InvalidConfiguration::notA('default_pick', $configured, 'PickPolicy');
+        });
+
         $this->app->scoped(Reconciler::class, function (Application $app): Reconciler {
             /** @var list<string> $configured */
             $configured = config('reconcile.describers', []);
-            /** @var string $policy */
-            $policy = config('reconcile.default_pick');
             $sameness = $app->make(Sameness::class);
 
             $describers = [];
@@ -50,12 +56,10 @@ class ReconcileServiceProvider extends PackageServiceProvider
                 $describers[] = $describer instanceof Describer ? $describer : throw InvalidConfiguration::notA('describers', $class, 'Describer');
             }
 
-            $pick = $app->make($policy);
-
             return new Reconciler(
                 new DescriberRegistry([...$describers, $app->make(ModelDescriber::class), new ClassDescriber($sameness)]),
                 $sameness,
-                $pick instanceof PickPolicy ? $pick : throw InvalidConfiguration::notA('default_pick', $policy, 'PickPolicy'),
+                $app->make(PickPolicy::class),
             );
         });
     }

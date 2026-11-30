@@ -52,3 +52,15 @@ it('changes only the given paths with withPicks and decides per change with pick
     expect($plan->withPicks(['name' => 'take'])->picks())->toBe(['name' => 'take', 'email' => 'take'])
         ->and($plan->pickUsing(fn ($change) => Choice::Keep)->left()->count())->toBe(2);
 });
+
+it('refuses a pick from outside that is no choice at all, naming its path', function (mixed $value) {
+    $plan = plan(customer(['email' => null]), customer(['email' => 'a@x.nl']));
+    expect(fn () => $plan->withPicks(['email' => $value]))->toThrow(InvalidPick::class, 'Invalid pick at email: unknown choice.');
+})->with([
+    'unknown' => 'steal', 'empty' => '', 'null' => null, 'number' => 1, 'yes' => true, 'list' => [['keep']], 'choice' => Choice::Keep, 'object' => new stdClass,
+]);
+
+it('refuses picks given as a list', function () {
+    $plan = plan(customer(['email' => null]), customer(['email' => 'a@x.nl']));
+    expect(fn () => $plan->withPicks(['keep']))->toThrow(InvalidPick::class, 'Invalid pick at 0: no such change.');
+});

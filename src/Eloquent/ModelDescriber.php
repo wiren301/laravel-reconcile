@@ -19,6 +19,7 @@ use IonDonos\Reconcile\Describers\Describer;
 use IonDonos\Reconcile\Describers\SnapshotsPairs;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use ReflectionClass;
+use Stringable;
 
 final class ModelDescriber implements Describer, SnapshotsPairs
 {
@@ -122,6 +123,19 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         return $values;
     }
 
+    /**
+     * The primary key as stored, even when the model changed it without saving.
+     */
+    public static function keyOf(Model $model): int|string|null
+    {
+        $key = $model->getRawOriginal($model->getKeyName()) ?? $model->getAttributes()[$model->getKeyName()] ?? null;
+
+        // A record created with an object for a key, such as a Uuid, holds that object until it is read again.
+        $key = $key instanceof Stringable ? (string) $key : $key;
+
+        return is_int($key) || is_string($key) ? $key : null;
+    }
+
     private function describe(Model $model): Shape
     {
         $fields = $this->columnFields($model);
@@ -150,7 +164,7 @@ final class ModelDescriber implements Describer, SnapshotsPairs
     private function storedValues(Model $model, array $columns): array
     {
         $keyName = $model->getKeyName();
-        $key = $model->getRawOriginal($keyName) ?? $model->getAttributes()[$keyName] ?? null;
+        $key = self::keyOf($model);
 
         if ($key === null) {
             throw CannotDescribe::field($model::class, $columns[0], sprintf('the record was loaded without it and without its %s', $keyName));

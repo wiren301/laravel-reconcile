@@ -21,3 +21,16 @@ it('keeps integer key values', function () {
     $key = new ItemKey([7, 'a']);
     expect((string) $key)->toBe('7,a')->and($key->id())->toBe('[7,"a"]');
 });
+
+it('shows two composite keys that only differ in where a value ends as two paths', function () {
+    $paths = array_map(strval(...), [new ItemKey(['a,b', 'c']), new ItemKey(['a', 'b,c']), new ItemKey(['a\\', 'b,c']), new ItemKey(['a\\,b', 'c'])]);
+    expect($paths)->toBe(['a\\,b,c', 'a,b\\,c', 'a\\\\,b\\,c', 'a\\\\\\,b,c']);
+});
+
+it('shows a key with one value as it is', function () {
+    expect((string) new ItemKey(['Main 1, \\ Utrecht']))->toBe('Main 1, \\ Utrecht');
+});
+
+it('tells keys apart that are not valid text', function () {
+    expect((new ItemKey(["\xff"]))->id())->not->toBe((new ItemKey(["\xfe"]))->id());
+});

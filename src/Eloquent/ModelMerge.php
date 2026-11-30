@@ -1,0 +1,345 @@
+<?php
+
+namespace IonDonos\Reconcile\Eloquent;
+
+use Illuminate\Container\Container;
+use Illuminate\Database\Eloquent\Model;
+use IonDonos\Reconcile\Core\Change;
+use IonDonos\Reconcile\Core\ChangeSet;
+use IonDonos\Reconcile\Core\Choice;
+use IonDonos\Reconcile\Core\Diff;
+use IonDonos\Reconcile\Core\Field;
+use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Core\MergePlan;
+use IonDonos\Reconcile\Core\PickPolicy;
+use IonDonos\Reconcile\Core\Sameness;
+use IonDonos\Reconcile\Exceptions\CannotDescribe;
+use IonDonos\Reconcile\Exceptions\CannotMerge;
+use IonDonos\Reconcile\Exceptions\InvalidPick;
+use IonDonos\Reconcile\Exceptions\StaleMerge;
+
+final readonly class ModelMerge
+{
+    /**
+     * @param  Model  $keep  as stored when the plan was made, never the instance that was passed
+     * @param  Model  $other  the same
+     * @param  list<RelatedRow>  $rows  every row of the other record in a named relation
+     * @param  array<string, Choice>  $pairedChoices  the path of each paired row to Leave or Delete
+     * @param  array<string, string>  $keepOnly  the paths that allow no other choice than Keep, and why
+     */
+    private function __construct(
+        private Model $keep,
+        private Model $other,
+        private MergePlan $plan,
+        private array $rows,
+        private array $pairedChoices,
+        private array $keepOnly,
+        private string $fingerprint,
+    ) {
+        foreach ($keepOnly as $path => $reason) {
+            if ($plan->choice($path) !== Choice::Keep) {
+                throw InvalidPick::because($path, $reason);
+            }
+        }
+    }
+
+    public static function plan(Model $keep, Model $other, ModelDescriber $describer, Sameness $sameness, PickPolicy $policy): self
+    {
+        $keepKey = ModelDescriber::keyOf($keep);
+        $otherKey = ModelDescriber::keyOf($other);
+
+        if ($keep::class !== $other::class) {
+            throw CannotMerge::differentClasses($keep::class, $keepKey, $other::class, $otherKey);
+        }
+
+        if ($keep->getConnection()->getName() !== $other->getConnection()->getName()) {
+            throw CannotMerge::differentConnections($keep::class, $keepKey, $otherKey);
+        }
+
+        return self::between(
+            ($keep->exists ? self::stored($keep, $keepKey) : null) ?? throw CannotMerge::notStored($keep::class, $keepKey, $otherKey, 'kept'),
+            ($other->exists ? self::stored($other, $otherKey) : null) ?? throw CannotMerge::notStored($keep::class, $keepKey, $otherKey, 'other'),
+            $describer,
+            $sameness,
+            $policy,
+        );
+    }
+
+    /**
+     * Rebuilds a plan from toArray() on the records as they are stored now.
+     *
+     * @param  array<array-key, mixed>  $data
+     */
+    public static function fromArray(array $data): self
+    {
+        $container = Container::getInstance();
+        $describer = $container->make(ModelDescriber::class);
+
+        $class = $data['class'] ?? null;
+        $keepKey = $data['keep'] ?? null;
+        $otherKey = $data['other'] ?? null;
+        $fingerprint = $data['fingerprint'] ?? null;
+        $picks = $data['picks'] ?? null;
+
+        if (! is_string($class)) {
+            throw CannotMerge::unreadableEntry('class');
+        }
+
+        if (! is_a($class, Model::class, true) || ! $describer->supports($class)) {
+            throw CannotMerge::notAModel($class);
+        }
+
+        if (! is_int($keepKey) && ! is_string($keepKey)) {
+            throw CannotMerge::unreadableEntry('keep');
+        }
+
+        if (! is_int($otherKey) && ! is_string($otherKey)) {
+            throw CannotMerge::unreadableEntry('other');
+        }
+
+        if (! is_string($fingerprint)) {
+            throw CannotMerge::unreadableEntry('fingerprint');
+        }
+
+        if (! is_array($picks)) {
+            throw CannotMerge::unreadableEntry('picks');
+        }
+
+        return self::between(
+            self::stored(new $class, $keepKey) ?? throw CannotMerge::notStored($class, $keepKey, $otherKey, 'kept'),
+            self::stored(new $class, $otherKey) ?? throw CannotMerge::notStored($class, $keepKey, $otherKey, 'other'),
+            $describer,
+            $container->make(Sameness::class),
+            $container->make(PickPolicy::class),
+            $fingerprint,
+        )->withPicks($picks);
+    }
+
+    public function changes(): ChangeSet
+    {
+        return $this->plan->changes();
+    }
+
+    public function choice(string $path): Choice
+    {
+        return $this->pairedChoices[$path] ?? $this->plan->choice($path);
+    }
+
+    public function pick(string $path, Choice $choice): self
+    {
+        return $this->withPicks([$path => $choice->value]);
+    }
+
+    /**
+     * Asks about fields, rows only one record has and a has-one only one record has. Paired rows keep their choice.
+     *
+     * @param  callable(Change): Choice  $decide
+     */
+    public function pickUsing(callable $decide): self
+    {
+        return $this->with(
+            $this->plan->pickUsing(fn (Change $change): Choice => RelatedRow::isInside($change) ? Choice::Keep : $decide($change)),
+            $this->pairedChoices,
+        );
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function picks(): array
+    {
+        return $this->plan->picks() + array_map(fn (Choice $choice): string => $choice->value, $this->pairedChoices);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $picks  path to choice, as picks() gives them
+     */
+    public function withPicks(array $picks): self
+    {
+        $pairedChoices = $this->pairedChoices;
+
+        foreach (array_intersect_key($picks, $pairedChoices) as $path => $value) {
+            $path = (string) $path;
+            $choice = Choice::read($value, $path);
+
+            if ($choice !== Choice::Leave && $choice !== Choice::Delete) {
+                throw InvalidPick::because($path, sprintf('%s is not allowed for a row both records have, only leave or delete', $choice->value));
+            }
+
+            $pairedChoices[$path] = $choice;
+        }
+
+        return $this->with($this->plan->withPicks(array_diff_key($picks, $pairedChoices)), $pairedChoices);
+    }
+
+    public function preview(): MergePreview
+    {
+        $fields = $this->plan->changes()->filter(fn (Change $change): bool => count($change->segments) === 1 && $change->field->shape === null);
+        $fieldChoices = [];
+
+        foreach ($fields as $change) {
+            $fieldChoices[$change->path()] = $this->plan->choice($change->path())->value;
+        }
+
+        $inside = [];
+
+        foreach ($this->plan->changes() as $change) {
+            if (RelatedRow::isInside($change)) {
+                $inside[Change::render(array_slice($change->segments, 0, -1))][] = $change;
+            }
+        }
+
+        $relations = array_filter($this->plan->keep->shape->fields, fn (Field $field): bool => $field->shape !== null);
+        $moving = $staying = $paired = array_fill_keys(array_map(fn (Field $field): string => $field->name, $relations), []);
+
+        foreach ($this->rows as $row) {
+            $choice = $this->choice($row->path);
+
+            if ($row->kept !== null) {
+                $paired[$row->relation][] = ['key' => $row->key, 'choice' => $choice->value, 'changes' => new ChangeSet($inside[$row->path] ?? [])];
+            }
+
+            if ($choice === Choice::Take) {
+                $moving[$row->relation][] = $row->key;
+            } elseif ($choice !== Choice::Delete) {
+                $staying[$row->relation][] = ['key' => $row->key, 'reason' => $row->kept === null ? 'picked' : 'paired'];
+            }
+        }
+
+        return new MergePreview($fields, $fieldChoices, $moving, $staying, $paired);
+    }
+
+    /**
+     * What the plan was made against; picks don't change it.
+     */
+    public function fingerprint(): string
+    {
+        return $this->fingerprint;
+    }
+
+    /**
+     * @return array{class: class-string, keep: int|string, other: int|string, fingerprint: string, picks: array<string, string>}
+     */
+    public function toArray(): array
+    {
+        return [
+            'class' => $this->keep::class,
+            'keep' => self::key($this->keep),
+            'other' => self::key($this->other),
+            'fingerprint' => $this->fingerprint,
+            'picks' => $this->picks(),
+        ];
+    }
+
+    private static function between(Model $keep, Model $other, ModelDescriber $describer, Sameness $sameness, PickPolicy $policy, ?string $expected = null): self
+    {
+        $settings = $describer->settings($keep);
+        self::guard($keep, $other, $settings);
+
+        [$left, $right] = $describer->snapshotPair($keep, $other);
+        $fingerprint = (new Fingerprint($describer, $sameness))->of($keep, $left, $other, $right);
+
+        // Before the diff: what changed can be the very thing the diff stops on, such as a second row with the same key.
+        if ($expected !== null && $expected !== $fingerprint) {
+            throw StaleMerge::for($keep::class, self::key($keep), self::key($other));
+        }
+
+        $changes = (new Diff($sameness))->between($left, $right);
+        $rows = RelatedRow::between($left, $right, $sameness);
+        $pairedChoices = [];
+
+        foreach ($rows as $row) {
+            if ($row->kept !== null) {
+                $pairedChoices[$row->path] = match ($settings->relations()[$row->relation]->shared) {
+                    Shared::Leave => Choice::Leave,
+                    Shared::Delete => Choice::Delete,
+                };
+            }
+        }
+
+        return new self(
+            $keep,
+            $other,
+            MergePlan::make($left, $right, $changes, self::outsideRelatedRows($policy), $sameness),
+            $rows,
+            $pairedChoices,
+            self::keepOnly($changes),
+            $fingerprint,
+        );
+    }
+
+    private static function guard(Model $keep, Model $other, Reconciliation $settings): void
+    {
+        $keys = [self::key($keep), self::key($other)];
+        $markColumn = $settings->markColumn();
+
+        if ($keys[0] === $keys[1]) {
+            throw CannotMerge::sameRecord($keep::class, ...$keys);
+        }
+
+        foreach (['kept' => $keep, 'other' => $other] as $side => $record) {
+            $isTrashed = method_exists($record, 'trashed') && $record->trashed();
+            $isMarked = $markColumn !== null && ($record->getAttributes()[$markColumn] ?? null) !== null;
+
+            if ($isTrashed || $isMarked) {
+                throw CannotMerge::retired($keep::class, $keys[0], $keys[1], $side);
+            }
+        }
+
+        if (($settings->retirement() ?? Retire::SoftDelete) === Retire::SoftDelete && ! method_exists($keep, 'getDeletedAtColumn')) {
+            throw CannotMerge::noRetirement($keep::class, ...$keys);
+        }
+    }
+
+    /**
+     * As fresh() reads it, without the relations and counts the model always loads along.
+     */
+    private static function stored(Model $model, int|string|null $key): ?Model
+    {
+        return $key === null ? null : $model->newModelQuery()->useWritePdo()->whereKey($key)->first();
+    }
+
+    private static function key(Model $stored): int|string
+    {
+        return ModelDescriber::keyOf($stored) ?? throw CannotDescribe::field($stored::class, $stored->getKeyName(), 'the record has no key');
+    }
+
+    private static function outsideRelatedRows(PickPolicy $policy): PickPolicy
+    {
+        return new readonly class($policy) implements PickPolicy
+        {
+            public function __construct(private PickPolicy $policy) {}
+
+            public function choose(Change $change, Sameness $sameness): Choice
+            {
+                return RelatedRow::isInside($change) ? Choice::Keep : $this->policy->choose($change, $sameness);
+            }
+        };
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function keepOnly(ChangeSet $changes): array
+    {
+        $reasons = [];
+
+        foreach ($changes as $change) {
+            if (RelatedRow::isInside($change)) {
+                $reasons[$change->path()] = "release 1 doesn't write inside related rows";
+            } elseif ($change->field->type === FieldType::Record && $change->new === null) {
+                $reasons[$change->path()] = 'the other record has none to take';
+            }
+        }
+
+        return $reasons;
+    }
+
+    /**
+     * @param  array<string, Choice>  $pairedChoices
+     */
+    private function with(MergePlan $plan, array $pairedChoices): self
+    {
+        return new self($this->keep, $this->other, $plan, $this->rows, $pairedChoices, $this->keepOnly, $this->fingerprint);
+    }
+}

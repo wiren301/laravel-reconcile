@@ -13,11 +13,16 @@ final readonly class ItemKey implements Stringable
 
     public function __toString(): string
     {
-        return implode(',', $this->values);
+        if (count($this->values) === 1) {
+            return (string) $this->values[0];
+        }
+
+        return implode(',', array_map(fn (string|int $value): string => addcslashes((string) $value, ',\\'), $this->values));
     }
 
     public function id(): string
     {
-        return json_encode($this->values, JSON_THROW_ON_ERROR);
+        // JSON refuses a string that isn't valid UTF-8, such as a binary key.
+        return json_encode($this->values) ?: serialize($this->values);
     }
 }
