@@ -126,5 +126,53 @@ return new class extends Migration
             $table->foreign('account_code')->references('code')->on('accounts');
             $table->integer('amount');
         });
+
+        Schema::create('members', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('code')->nullable();
+            $table->string('region')->nullable();
+            // Before the foreign keys: PostgreSQL wants the index a key points at to be there first.
+            $table->unique(['code']);
+            $table->unique(['id', 'region']);
+            $table->foreignId('referrer_id')->nullable()->constrained('members');
+            $table->string('sponsor_code')->nullable();
+            $table->foreign('sponsor_code')->references('code')->on('members');
+            $table->foreignId('merged_into_id')->nullable()->constrained('members');
+        });
+
+        Schema::create('member_links', function (Blueprint $table) {
+            $table->foreignId('member_id')->constrained();
+            $table->foreignId('friend_id')->constrained('members');
+            $table->primary(['member_id', 'friend_id']);
+        });
+
+        Schema::create('member_ranks', function (Blueprint $table) {
+            $table->foreignId('member_id')->constrained();
+            $table->foreignId('tag_id')->constrained();
+            $table->integer('position');
+            $table->primary(['member_id', 'position']);
+        });
+
+        Schema::create('member_badges', function (Blueprint $table) {
+            $table->id();
+            $table->string('member_code')->nullable();
+            $table->foreign('member_code')->references('code')->on('members');
+        });
+
+        Schema::create('member_seats', function (Blueprint $table) {
+            $table->id();
+            $table->string('region')->nullable();
+            $table->foreignId('member_id')->nullable();
+            $table->foreign(['region', 'member_id'])->references(['region', 'id'])->on('members');
+        });
+
+        Schema::create('games', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('home_id')->constrained('members');
+            $table->foreignId('away_id')->constrained('members');
+            $table->date('played_on');
+            $table->unique(['home_id', 'away_id', 'played_on']);
+        });
     }
 };

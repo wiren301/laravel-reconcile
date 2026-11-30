@@ -15,9 +15,9 @@ final readonly class MergePreview
      * @param  array<string, list<string>>  $moving  relation to the keys of the rows that move
      * @param  array<string, list<array{key: string, reason: string}>>  $staying  rows left on the other record; the reason is "picked" or "paired"
      * @param  array<string, list<array{key: string, choice: string, changes: ChangeSet}>>  $paired  rows both records have; the choice is "leave" or "delete"
-     * @param  list<object>  $conflicts
-     * @param  list<object>  $notes
-     * @param  array<string, mixed>  $uniqueMoves
+     * @param  list<Conflict>  $conflicts  what stops the merge
+     * @param  list<Note>  $notes
+     * @param  array<string, mixed>  $uniqueMoves  column to the value, as stored, that the other record gives up so the kept one can have it
      */
     public function __construct(
         public ChangeSet $fields,
@@ -49,8 +49,8 @@ final readonly class MergePreview
                 fn (array $row): array => ['key' => $row['key'], 'choice' => $row['choice'], 'changes' => $row['changes']->toArray()],
                 $rows,
             ), $this->paired),
-            'conflicts' => $this->conflicts,
-            'notes' => $this->notes,
+            'conflicts' => array_map(fn (Conflict $conflict): array => $conflict->toArray(), $this->conflicts),
+            'notes' => array_map(fn (Note $note): array => $note->toArray(), $this->notes),
             'uniqueMoves' => $this->uniqueMoves,
         ];
     }

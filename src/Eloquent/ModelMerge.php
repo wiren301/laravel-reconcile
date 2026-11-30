@@ -30,6 +30,7 @@ final readonly class ModelMerge
     private function __construct(
         private Model $keep,
         private Model $other,
+        private Reconciliation $settings,
         private MergePlan $plan,
         private array $rows,
         private array $pairedChoices,
@@ -164,6 +165,7 @@ final readonly class ModelMerge
 
         $relations = array_filter($this->plan->keep->shape->fields, fn (Field $field): bool => $field->shape !== null);
         $moving = $staying = $paired = array_fill_keys(array_map(fn (Field $field): string => $field->name, $relations), []);
+        $movingRows = $stayingRows = [];
 
         foreach ($this->rows as $row) {
             $choice = $this->choice($row->path);
@@ -174,12 +176,28 @@ final readonly class ModelMerge
 
             if ($choice === Choice::Take) {
                 $moving[$row->relation][] = $row->key;
+                $movingRows[] = $row;
             } elseif ($choice !== Choice::Delete) {
                 $staying[$row->relation][] = ['key' => $row->key, 'reason' => $row->kept === null ? 'picked' : 'paired'];
+                $stayingRows[] = $row;
             }
         }
 
-        return new MergePreview($fields, $fieldChoices, $moving, $staying, $paired);
+        $taken = array_keys($fieldChoices, Choice::Take->value, true);
+        $container = Container::getInstance();
+        $links = $container->make(LinkInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $taken);
+        $uniques = $container->make(UniqueInspector::class)->inspect($this->keep, $this->other, $movingRows, $taken);
+
+        return new MergePreview(
+            $fields,
+            $fieldChoices,
+            $moving,
+            $staying,
+            $paired,
+            [...$links['conflicts'], ...$uniques['conflicts']],
+            $links['notes'],
+            $uniques['moves'],
+        );
     }
 
     /**
@@ -234,6 +252,7 @@ final readonly class ModelMerge
         return new self(
             $keep,
             $other,
+            $settings,
             MergePlan::make($left, $right, $changes, self::outsideRelatedRows($policy), $sameness),
             $rows,
             $pairedChoices,
@@ -262,6 +281,14 @@ final readonly class ModelMerge
 
         if (($settings->retirement() ?? Retire::SoftDelete) === Retire::SoftDelete && ! method_exists($keep, 'getDeletedAtColumn')) {
             throw CannotMerge::noRetirement($keep::class, ...$keys);
+        }
+
+        foreach ($settings->relations() as $relation) {
+            $column = RelationLists::recordKeyName(RelationLists::resolve($keep, $relation->name));
+
+            if ($column !== $keep->getKeyName()) {
+                throw CannotMerge::linkedOnAnotherColumn($keep::class, $keys[0], $keys[1], $relation->name, $column);
+            }
         }
     }
 
@@ -319,6 +346,6 @@ final readonly class ModelMerge
      */
     private function with(MergePlan $plan, array $pairedChoices): self
     {
-        return new self($this->keep, $this->other, $plan, $this->rows, $pairedChoices, $this->keepOnly, $this->fingerprint);
+        return new self($this->keep, $this->other, $this->settings, $plan, $this->rows, $pairedChoices, $this->keepOnly, $this->fingerprint);
     }
 }

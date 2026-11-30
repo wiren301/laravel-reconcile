@@ -94,6 +94,28 @@ final readonly class RelatedRow
         return $keyed;
     }
 
+    /**
+     * What tells the row apart in its table, whatever the relation pairs on: its primary key, or in a pivot table the
+     * key of the related record.
+     */
+    public function storedKey(): string
+    {
+        $key = $this->other->source instanceof Model
+            ? ModelDescriber::keyOf($this->other->source)
+            : $this->other->value($this->other->shape->key[0] ?? '');
+
+        // A pivot's cast can turn its key into an object, such as an enum.
+        return is_scalar($key) ? (string) $key : $this->key;
+    }
+
+    /**
+     * A key from the database as storedKey() gives it.
+     */
+    public static function text(mixed $key): string
+    {
+        return is_scalar($key) ? (string) $key : '';
+    }
+
     public static function isInside(Change $change): bool
     {
         return count($change->segments) > 1 && is_string($change->segments[count($change->segments) - 1]);

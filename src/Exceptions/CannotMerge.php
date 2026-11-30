@@ -44,6 +44,11 @@ final class CannotMerge extends ReconcileException
         return self::because($class, $keepKey, $class, $otherKey, 'the model has no soft deletes, so it must say how to retire the other record, with retire(Retire::Mark) or retire(Retire::Delete)');
     }
 
+    public static function linkedOnAnotherColumn(string $class, int|string $keepKey, int|string $otherKey, string $relation, string $column): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('the relation %s links on %s, and only rows that link on the primary key can move', $relation, $column));
+    }
+
     public static function notAModel(string $class): self
     {
         return new self(sprintf('Cannot merge %s: it is not a model class.', $class));

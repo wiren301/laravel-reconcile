@@ -15,6 +15,8 @@ use IonDonos\Reconcile\Core\Choice;
 use IonDonos\Reconcile\Core\PickPolicy;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\Snapshot;
+use IonDonos\Reconcile\Eloquent\Conflict;
+use IonDonos\Reconcile\Eloquent\ConflictKind;
 use IonDonos\Reconcile\Eloquent\Fingerprint;
 use IonDonos\Reconcile\Eloquent\MergePreview;
 use IonDonos\Reconcile\Eloquent\ModelDescriber;
@@ -107,7 +109,7 @@ describe('preview', function () {
         $preview = Reconcile::merge(...twoCustomers())->preview();
         $none = ['orders' => [], 'tags' => [], 'addresses' => []];
         expect($preview->moving)->toBe($none)->and($preview->staying)->toBe($none)->and($preview->paired)->toBe($none)
-            ->and([$preview->conflicts, $preview->notes, $preview->uniqueMoves])->toBe([[], [], []]);
+            ->and([$preview->conflicts, $preview->uniqueMoves])->toBe([[], []]);
     });
 
     it('lists a row picked to stay, next to the rows that move', function () {
@@ -153,14 +155,14 @@ describe('preview', function () {
                 'changes' => [['path' => 'addresses[Main 1].city', 'kind' => 'changed', 'old' => 'x', 'new' => 'y']],
             ]]],
             'conflicts' => [],
-            'notes' => [],
+            'notes' => [['table' => 'invoices', 'column' => 'customer_id'], ['table' => 'profiles', 'column' => 'customer_id']],
             'uniqueMoves' => [],
         ]);
     });
 
     it('is blocked as soon as there is a conflict', function () {
         $preview = fn (array $conflicts) => new MergePreview(new ChangeSet([]), [], [], [], [], $conflicts);
-        expect($preview([])->isBlocked())->toBeFalse()->and($preview([new stdClass])->isBlocked())->toBeTrue();
+        expect($preview([])->isBlocked())->toBeFalse()->and($preview([new Conflict(ConflictKind::UnknownLink, 'invoices', ['customer_id'], 1, 'why')])->isBlocked())->toBeTrue();
     });
 
     it('writes nothing', function () {

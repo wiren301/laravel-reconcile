@@ -24,6 +24,7 @@ use IonDonos\Reconcile\Exceptions\CannotDescribe;
  *
  * @phpstan-type Link HasMany<Model, Model>|HasOne<Model, Model>|MorphMany<Model, Model>|MorphOne<Model, Model>|BelongsToMany<Model, Model>
  * @phpstan-type Row array{key: string, identity: mixed, snapshot: Snapshot}
+ * @phpstan-type Place array{table: string, column: string, type: string|null, morphClass: string, rowKey: string, isPivot: bool, related: Model, relatedKey: string}
  */
 final readonly class RelationLists
 {
@@ -59,6 +60,41 @@ final readonly class RelationLists
         }
 
         return $relation;
+    }
+
+    /**
+     * Where the rows of a relation are and how they point at the record: in a child table or in a pivot table. The
+     * related key is the column of the related table that such a row goes by.
+     *
+     * @return Place
+     */
+    public static function place(Model $model, string $name): array
+    {
+        $relation = self::resolve($model, $name);
+        $related = $relation->getRelated();
+        $isPivot = $relation instanceof BelongsToMany;
+        $isMorph = $relation instanceof MorphOneOrMany || $relation instanceof MorphToMany;
+
+        return [
+            'table' => $isPivot ? $relation->getTable() : $related->getTable(),
+            'column' => $isPivot ? $relation->getForeignPivotKeyName() : $relation->getForeignKeyName(),
+            'type' => $isMorph ? $relation->getMorphType() : null,
+            'morphClass' => $isMorph ? $relation->getMorphClass() : '',
+            'rowKey' => $isPivot ? $relation->getRelatedPivotKeyName() : $related->getKeyName(),
+            'isPivot' => $isPivot,
+            'related' => $related,
+            'relatedKey' => $isPivot ? $relation->getRelatedKeyName() : $related->getKeyName(),
+        ];
+    }
+
+    /**
+     * The column of the record itself that a relation's rows point at.
+     *
+     * @param  Link  $relation
+     */
+    public static function recordKeyName(HasMany|HasOne|MorphMany|MorphOne|BelongsToMany $relation): string
+    {
+        return $relation instanceof BelongsToMany ? $relation->getParentKeyName() : $relation->getLocalKeyName();
     }
 
     /**
@@ -182,7 +218,7 @@ final readonly class RelationLists
     {
         $relation = self::resolve($parent, $field->name, $raw);
         $pivot = $relation instanceof BelongsToMany;
-        $key = $this->parentKey($parent, $raw, $field->name, $pivot ? $relation->getParentKeyName() : $relation->getLocalKeyName());
+        $key = $this->parentKey($parent, $raw, $field->name, self::recordKeyName($relation));
 
         // where(column, null) would become "is null" and match rows without a parent.
         if ($key === null) {
