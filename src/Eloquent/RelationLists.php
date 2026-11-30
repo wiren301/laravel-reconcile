@@ -35,13 +35,15 @@ final readonly class RelationLists
     public function __construct(private Sameness $sameness) {}
 
     /**
+     * @param  array<string, mixed>  $raw  the record's own columns as stored, see ModelDescriber::rawValues()
      * @return Link
      */
-    public static function resolve(Model $model, string $name): HasMany|HasOne|MorphMany|MorphOne|BelongsToMany
+    public static function resolve(Model $model, string $name, array $raw = []): HasMany|HasOne|MorphMany|MorphOne|BelongsToMany
     {
-        // Without the relation's own constraints, every where left is one the model wrote. On a copy, because a
-        // relation this method reads loads without constraints too, and would leave a wrong row on the record.
-        $relation = $model->isRelation($name) ? Relation::noConstraints(fn (): mixed => (clone $model)->{$name}()) : null;
+        // On a copy: a relation this method reads would stay loaded on the record, and would be empty when the
+        // record was loaded without the column it goes by.
+        $copy = (clone $model)->setRawAttributes([...$model->getAttributes(), ...$raw]);
+        $relation = $model->isRelation($name) ? $copy->{$name}() : null;
 
         if (! $relation instanceof Relation) {
             throw CannotDescribe::field($model::class, $name, 'it is not a relation');
@@ -52,9 +54,7 @@ final readonly class RelationLists
             throw CannotDescribe::field($model::class, $name, sprintf('relation type %s is not supported', class_basename($relation)));
         }
 
-        $oneOfMany = ($relation instanceof HasOne || $relation instanceof MorphOne) && $relation->isOneOfMany();
-
-        if ($oneOfMany || $relation->getBaseQuery()->wheres !== []) {
+        if (self::isFiltered($relation)) {
             throw CannotDescribe::field($model::class, $name, 'it names a filtered relation; name the base relation');
         }
 
@@ -62,9 +62,48 @@ final readonly class RelationLists
     }
 
     /**
+     * Laravel adds a relation's own wheres first and in a fixed order, so anything else in the list is the model's.
+     *
+     * @param  Link  $relation
+     */
+    private static function isFiltered(HasMany|HasOne|MorphMany|MorphOne|BelongsToMany $relation): bool
+    {
+        if (($relation instanceof HasOne || $relation instanceof MorphOne) && $relation->isOneOfMany()) {
+            return true;
+        }
+
+        $key = $relation instanceof BelongsToMany ? $relation->getQualifiedForeignPivotKeyName() : $relation->getQualifiedForeignKeyName();
+        // A record without a key, such as the new one a shape is built from, turns "= key" into "is null".
+        $isKey = [$key, ['Basic', 'Null']];
+
+        $own = match (true) {
+            $relation instanceof MorphToMany => [$isKey, [$relation->getQualifiedMorphTypeName(), ['Basic']]],
+            $relation instanceof BelongsToMany => [$isKey],
+            $relation instanceof MorphOneOrMany => [[$relation->getQualifiedMorphType(), ['Basic']], $isKey, [$key, ['NotNull']]],
+            default => [$isKey, [$key, ['NotNull']]],
+        };
+
+        $wheres = $relation->getBaseQuery()->wheres;
+
+        if (count($wheres) !== count($own)) {
+            return true;
+        }
+
+        foreach ($own as $position => [$column, $types]) {
+            $where = $wheres[$position] ?? null;
+
+            if (! is_array($where) || ($where['column'] ?? null) !== $column || ! in_array($where['type'] ?? null, $types, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Every compared field of every row.
      *
-     * @param  array<string, mixed>  $raw  the record's own columns as stored, see ModelDescriber::rawValues()
+     * @param  array<string, mixed>  $raw
      * @return Snapshot|list<Snapshot>|null
      */
     public function load(Model $parent, array $raw, Field $field): Snapshot|array|null
@@ -141,7 +180,7 @@ final readonly class RelationLists
      */
     private function rows(Model $parent, array $raw, Field $field, array $columns, ?array $identities = null): array
     {
-        $relation = self::resolve($parent, $field->name);
+        $relation = self::resolve($parent, $field->name, $raw);
         $pivot = $relation instanceof BelongsToMany;
         $key = $this->parentKey($parent, $raw, $field->name, $pivot ? $relation->getParentKeyName() : $relation->getLocalKeyName());
 

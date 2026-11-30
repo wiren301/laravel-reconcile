@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -16,6 +17,7 @@ use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Address;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Comment;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
+use IonDonos\Reconcile\Tests\Fixtures\Models\FilteredCustomer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Label;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Profile;
@@ -162,6 +164,45 @@ it('leaves the passed record alone when a relation reads another relation', func
     expect($a->getRelations())->toBe([])->and($a->mergedInto->is($mine))->toBeTrue();
 });
 
+it('leaves a relation the caller already loaded right when a relation reads through it', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('ordersOfMerged');
+    Customer::create(['name' => 'first']);
+    $top = Customer::create(['name' => 'top']);
+    $mine = Customer::create(['name' => 'mine', 'merged_into_id' => $top->id]);
+    $customer = Customer::create(['name' => 'a', 'merged_into_id' => $mine->id])->load('mergedInto');
+    app(ModelDescriber::class)->snapshot($customer);
+    expect($customer->mergedInto->is($mine))->toBeTrue()->and($customer->mergedInto->mergedInto->is($top))->toBeTrue();
+});
+
+it('judges a filter by the rows the record itself points at', function (bool $vip, array $columns) {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('ordersFilteredForVip');
+    Customer::create(['name' => 'first', 'vip' => ! $vip]);
+    $mine = Customer::create(['name' => 'mine', 'vip' => $vip]);
+    $customer = Customer::query()->findOrFail(Customer::create(['name' => 'a', 'merged_into_id' => $mine->id])->id, $columns);
+    $snapshot = fn () => app(ModelDescriber::class)->snapshot($customer);
+    $vip ? expect($snapshot)->toThrow(CannotDescribe::class, 'filtered relation') : expect($snapshot()->value('ordersFilteredForVip'))->toBe([]);
+})->with([
+    'filtered for this record' => [true, ['*']],
+    'not filtered for this record' => [false, ['*']],
+    'filtered, partly loaded' => [true, ['id', 'name']],
+]);
+
+it('reads a partly loaded record when the app forbids missing attributes', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('tagsByPhone');
+    Customer::create(['name' => 'a', 'phone' => '0612345678']);
+    Tag::create(['name' => '0612345678']);
+    $partial = Customer::query()->firstOrFail(['id', 'name']);
+    Model::preventAccessingMissingAttributes();
+
+    try {
+        $rows = app(ModelDescriber::class)->snapshot($partial)->value('tagsByPhone');
+    } finally {
+        Model::preventAccessingMissingAttributes(false);
+    }
+
+    expect($rows)->toHaveCount(1);
+});
+
 it('finds rows that point at a column the record was loaded without', function () {
     Customer::$configure = fn (Reconciliation $r) => $r->relation('tagsByPhone');
     Customer::create(['name' => 'a', 'phone' => '0612345678']);
@@ -249,6 +290,16 @@ it('refuses a pivot filter', function (string $relation) {
     Customer::$configure = fn (Reconciliation $r) => $r->relation($relation);
     expect(fn () => Reconcile::shape(Customer::class))->toThrow(CannotDescribe::class, 'names a filtered relation; name the base relation');
 })->with(['buyerTags', 'ownedTags']);
+
+it('refuses a filter on the very column that links the rows', function (string $relation) {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation($relation);
+    expect(fn () => Reconcile::shape(FilteredCustomer::class))->toThrow(CannotDescribe::class, "{$relation}, it names a filtered relation");
+})->with(['keyedOrders', 'keyedProfile', 'typedComments', 'typedAvatar', 'keyedTags', 'typedLabels']);
+
+it('refuses a custom relation that links its rows another way', function (string $relation) {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation($relation);
+    expect(fn () => Reconcile::shape(FilteredCustomer::class))->toThrow(CannotDescribe::class, "{$relation}, it names a filtered relation");
+})->with(['ordersLinkedByStatus', 'ordersLinkedByList', 'ordersLinkedByGroup']);
 
 it('refuses a pivot column that is an expression, not a stored value', function () {
     Customer::$configure = fn (Reconciliation $r) => $r->relation('computedTags');

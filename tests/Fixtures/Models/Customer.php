@@ -91,7 +91,13 @@ class Customer extends Model
     /** @return HasMany<Order, $this> */
     public function ordersOfMerged(): HasMany
     {
-        return $this->mergedInto === null ? $this->hasMany(Order::class) : $this->hasMany(Order::class)->latest();
+        return $this->mergedInto?->mergedInto === null ? $this->hasMany(Order::class) : $this->hasMany(Order::class)->latest();
+    }
+
+    /** @return HasMany<Order, $this> */
+    public function ordersFilteredForVip(): HasMany
+    {
+        return $this->mergedInto?->vip ? $this->hasMany(Order::class)->where('status', 'open') : $this->hasMany(Order::class);
     }
 
     /** @return HasMany<Tag, $this> */
