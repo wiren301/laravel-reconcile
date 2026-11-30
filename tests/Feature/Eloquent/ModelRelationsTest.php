@@ -152,6 +152,26 @@ it('gives an unsaved record no rows, not the rows without a parent', function ()
     expect(app(ModelDescriber::class)->snapshot(new Vendor(vendorRow()))->value('notes'))->toBe([]);
 });
 
+it('leaves the passed record alone when a relation reads another relation', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('ordersOfMerged');
+    Customer::create(['name' => 'first']);
+    $mine = Customer::create(['name' => 'mine']);
+    [$a, $b] = [Customer::create(['name' => 'a', 'merged_into_id' => $mine->id]), Customer::create(['name' => 'b'])];
+    app(ModelDescriber::class)->snapshot($a);
+    Reconcile::diff($a, $b);
+    expect($a->getRelations())->toBe([])->and($a->mergedInto->is($mine))->toBeTrue();
+});
+
+it('finds rows that point at a column the record was loaded without', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('tagsByPhone');
+    Customer::create(['name' => 'a', 'phone' => '0612345678']);
+    $tag = Tag::create(['name' => '0612345678']);
+    $partial = Customer::query()->firstOrFail(['id', 'name']);
+    expect(app(ModelDescriber::class)->snapshot($partial)->value('tagsByPhone')[0]->source->is($tag))->toBeTrue()
+        ->and(kinds(Reconcile::diff($partial, Customer::create(['name' => 'a', 'phone' => '0612345678']))))->toBe([])
+        ->and(kinds(Reconcile::diff($partial, Customer::create(['name' => 'a']))))->toBe(['phone' => 'changed', "tagsByPhone[{$tag->id}]" => 'removed']);
+});
+
 it('refuses a stored record loaded without the key its rows point at', function () {
     Customer::create(['name' => 'a'])->orders()->create(['status' => 'open']);
     $columns = array_slice(fieldNames(Customer::class), 0, 10);

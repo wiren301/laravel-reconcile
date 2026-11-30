@@ -39,8 +39,9 @@ final readonly class RelationLists
      */
     public static function resolve(Model $model, string $name): HasMany|HasOne|MorphMany|MorphOne|BelongsToMany
     {
-        // Without the relation's own constraints, every where left is one the model wrote.
-        $relation = $model->isRelation($name) ? Relation::noConstraints(fn (): mixed => $model->{$name}()) : null;
+        // Without the relation's own constraints, every where left is one the model wrote. On a copy, because a
+        // relation this method reads loads without constraints too, and would leave a wrong row on the record.
+        $relation = $model->isRelation($name) ? Relation::noConstraints(fn (): mixed => (clone $model)->{$name}()) : null;
 
         if (! $relation instanceof Relation) {
             throw CannotDescribe::field($model::class, $name, 'it is not a relation');
@@ -63,11 +64,12 @@ final readonly class RelationLists
     /**
      * Every compared field of every row.
      *
+     * @param  array<string, mixed>  $raw  the record's own columns as stored, see ModelDescriber::rawValues()
      * @return Snapshot|list<Snapshot>|null
      */
-    public function load(Model $parent, Field $field): Snapshot|array|null
+    public function load(Model $parent, array $raw, Field $field): Snapshot|array|null
     {
-        $rows = $this->rows($parent, $field, $this->columns($parent, $field));
+        $rows = $this->rows($parent, $raw, $field, $this->columns($parent, $field));
 
         if ($field->type === FieldType::RecordList) {
             return array_column($rows, 'snapshot');
@@ -83,33 +85,36 @@ final readonly class RelationLists
     /**
      * The keys of every row, and the compared fields of rows that pair.
      *
+     * @param  array<string, mixed>  $rawA
+     * @param  array<string, mixed>  $rawB
      * @return array{Snapshot|list<Snapshot>|null, Snapshot|list<Snapshot>|null}
      */
-    public function loadPair(Model $a, Model $b, Field $field): array
+    public function loadPair(Model $a, array $rawA, Model $b, array $rawB, Field $field): array
     {
         if ($field->type !== FieldType::RecordList) {
-            return [$this->load($a, $field), $this->load($b, $field)];
+            return [$this->load($a, $rawA, $field), $this->load($b, $rawB, $field)];
         }
 
-        $left = $this->rows($a, $field, $this->item($a, $field)->key);
-        $right = $this->rows($b, $field, $this->item($b, $field)->key);
+        $left = $this->rows($a, $rawA, $field, $this->item($a, $field)->key);
+        $right = $this->rows($b, $rawB, $field, $this->item($b, $field)->key);
 
-        return [$this->complete($a, $field, $left, $right), $this->complete($b, $field, $right, $left)];
+        return [$this->complete($a, $rawA, $field, $left, $right), $this->complete($b, $rawB, $field, $right, $left)];
     }
 
     /**
+     * @param  array<string, mixed>  $raw
      * @param  list<Row>  $rows
      * @param  list<Row>  $others
      * @return list<Snapshot>
      */
-    private function complete(Model $parent, Field $field, array $rows, array $others): array
+    private function complete(Model $parent, array $raw, Field $field, array $rows, array $others): array
     {
         $paired = array_flip(array_intersect(array_column($rows, 'key'), array_column($others, 'key')));
         $identities = array_column(array_filter($rows, fn (array $row): bool => isset($paired[$row['key']])), 'identity');
         $complete = [];
 
         foreach (array_chunk($identities, self::BATCH) as $batch) {
-            foreach ($this->rows($parent, $field, $this->columns($parent, $field), $batch) as $row) {
+            foreach ($this->rows($parent, $raw, $field, $this->columns($parent, $field), $batch) as $row) {
                 $complete[$row['key']] = $row['snapshot'];
             }
         }
@@ -129,15 +134,16 @@ final readonly class RelationLists
     }
 
     /**
+     * @param  array<string, mixed>  $raw
      * @param  list<string>  $columns
      * @param  list<mixed>|null  $identities
      * @return list<Row>
      */
-    private function rows(Model $parent, Field $field, array $columns, ?array $identities = null): array
+    private function rows(Model $parent, array $raw, Field $field, array $columns, ?array $identities = null): array
     {
         $relation = self::resolve($parent, $field->name);
         $pivot = $relation instanceof BelongsToMany;
-        $key = $this->parentKey($parent, $field->name, $pivot ? $relation->getParentKeyName() : $relation->getLocalKeyName());
+        $key = $this->parentKey($parent, $raw, $field->name, $pivot ? $relation->getParentKeyName() : $relation->getLocalKeyName());
 
         // where(column, null) would become "is null" and match rows without a parent.
         if ($key === null) {
@@ -187,8 +193,15 @@ final readonly class RelationLists
             : $query;
     }
 
-    private function parentKey(Model $parent, string $relation, string $column): mixed
+    /**
+     * @param  array<string, mixed>  $raw
+     */
+    private function parentKey(Model $parent, array $raw, string $relation, string $column): mixed
     {
+        if (array_key_exists($column, $raw)) {
+            return $raw[$column];
+        }
+
         if ($parent->exists && ! array_key_exists($column, $parent->getAttributes())) {
             throw CannotDescribe::field($parent::class, $relation, sprintf('the record was loaded without its %s', $column));
         }

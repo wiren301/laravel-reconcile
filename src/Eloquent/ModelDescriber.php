@@ -70,10 +70,11 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             throw CannotDescribe::noDescriber($subject::class);
         }
 
-        $values = $this->columnValues($subject);
+        $raw = $this->rawValues($subject);
+        $values = $this->castValues($subject, $raw);
 
         foreach ($this->relationFields($subject) as $field) {
-            $values[$field->name] = $this->lists->load($subject, $field);
+            $values[$field->name] = $this->lists->load($subject, $raw, $field);
         }
 
         return new Snapshot($this->shape($subject::class), $values, $subject);
@@ -85,11 +86,13 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             throw CannotDescribe::noDescriber($a instanceof Model ? $b::class : $a::class);
         }
 
-        $left = $this->columnValues($a);
-        $right = $this->columnValues($b);
+        $rawA = $this->rawValues($a);
+        $rawB = $this->rawValues($b);
+        $left = $this->castValues($a, $rawA);
+        $right = $this->castValues($b, $rawB);
 
         foreach ($this->relationFields($a) as $field) {
-            [$left[$field->name], $right[$field->name]] = $this->lists->loadPair($a, $b, $field);
+            [$left[$field->name], $right[$field->name]] = $this->lists->loadPair($a, $rawA, $b, $rawB, $field);
         }
 
         return [new Snapshot($this->shape($a::class), $left, $a), new Snapshot($this->shape($b::class), $right, $b)];
@@ -131,12 +134,11 @@ final class ModelDescriber implements Describer, SnapshotsPairs
     }
 
     /**
+     * @param  array<string, mixed>  $raw
      * @return array<string, mixed>
      */
-    private function columnValues(Model $model): array
+    private function castValues(Model $model, array $raw): array
     {
-        $raw = $this->rawValues($model);
-
         // On a copy: a class cast reads from its model's attributes and keeps its result on that model.
         return CastTypes::read((clone $model)->setRawAttributes($raw), array_keys($raw));
     }
@@ -154,7 +156,7 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             throw CannotDescribe::field($model::class, $columns[0], sprintf('the record was loaded without it and without its %s', $keyName));
         }
 
-        $row = $model->newQueryWithoutScopes()->toBase()->where($keyName, '=', $key)->first($columns)
+        $row = $model->newModelQuery()->toBase()->useWritePdo()->where($keyName, '=', $key)->first($columns)
             ?? throw CannotDescribe::field($model::class, $columns[0], 'it was not loaded and the record is no longer in the database');
 
         $values = [];

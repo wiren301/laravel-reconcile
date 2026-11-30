@@ -82,6 +82,24 @@ class Customer extends Model
         return $this->hasOne(Order::class)->latestOfMany();
     }
 
+    /** @return BelongsTo<Customer, $this> */
+    public function mergedInto(): BelongsTo
+    {
+        return $this->belongsTo(Customer::class);
+    }
+
+    /** @return HasMany<Order, $this> */
+    public function ordersOfMerged(): HasMany
+    {
+        return $this->mergedInto === null ? $this->hasMany(Order::class) : $this->hasMany(Order::class)->latest();
+    }
+
+    /** @return HasMany<Tag, $this> */
+    public function tagsByPhone(): HasMany
+    {
+        return $this->hasMany(Tag::class, 'name', 'phone');
+    }
+
     /** @return BelongsToMany<Tag, $this> */
     public function tags(): BelongsToMany
     {

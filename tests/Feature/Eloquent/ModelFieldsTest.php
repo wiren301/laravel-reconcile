@@ -10,6 +10,7 @@ use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\CannotMerge;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\AccountEntry;
+use IonDonos\Reconcile\Tests\Fixtures\Models\CountedOrder;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
@@ -124,6 +125,30 @@ it('asks the database only for the columns that are missing', function (array $c
         ['select "phone", "merged_into_id" from "customers" where "id" = ? limit 1'],
     ],
 ]);
+
+it('asks only for the missing columns of a model that always counts a relation', function () {
+    Customer::create(['name' => 'a'])->orders()->create(['status' => 'open']);
+    $partial = DB::table('orders')->first(['id', 'customer_id', 'archived']);
+    $order = (new CountedOrder)->newFromBuilder($partial);
+    Reconcile::shape(CountedOrder::class);
+    DB::enableQueryLog();
+    expect(app(ModelDescriber::class)->snapshot($order)->value('status'))->toBe('open')
+        ->and(array_column(DB::getQueryLog(), 'query'))->toBe(['select "status" from "orders" where "id" = ? limit 1']);
+});
+
+it('reads a missing column where the record was written, not from a replica that lags', function () {
+    $replica = new PDO('sqlite::memory:');
+    $replica->exec(DB::table('sqlite_master')->where('name', 'customers')->value('sql'));
+    DB::connection()->setReadPdo($replica);
+
+    try {
+        $vip = app(ModelDescriber::class)->snapshot(Customer::create(['name' => 'a']))->value('vip');
+    } finally {
+        DB::connection()->setReadPdo(null);
+    }
+
+    expect($vip)->toBeFalse();
+});
 
 it('reads the missing columns of a soft-deleted or scope-hidden record', function () {
     $customer = Customer::create(['name' => 'a']);
