@@ -1,7 +1,12 @@
 <?php
 
+use Illuminate\Database\Eloquent\Casts\AsArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\ChangeKind;
 use IonDonos\Reconcile\Core\ChangeSet;
@@ -23,11 +28,14 @@ use IonDonos\Reconcile\Exceptions\ReconcileException;
 use IonDonos\Reconcile\Exceptions\StaleMerge;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Account;
+use IonDonos\Reconcile\Tests\Fixtures\Models\CastAddress;
+use IonDonos\Reconcile\Tests\Fixtures\Models\CastTag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\CountedOrder;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
+use IonDonos\Reconcile\Tests\Fixtures\Status;
 
 beforeEach(fn () => Customer::$configure = fn (Reconciliation $r) => $r->relation('orders')->relation('tags')->relation('addresses', pairOn: ['line_1']));
 
@@ -64,6 +72,17 @@ function usePolicy(PickPolicy $policy): void
 {
     app()->instance('test-policy', $policy);
     config()->set('reconcile.default_pick', 'test-policy');
+}
+
+/**
+ * A second database with the same tables, and two other customers under the same keys in the default one.
+ */
+function useSecondDatabase(string $database = ':memory:'): void
+{
+    config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => $database, 'foreign_key_constraints' => true]);
+    $migration = dirname(__DIR__, 2).'/database/migrations/2026_12_14_000000_create_fixture_tables.php';
+    DB::usingConnection('second', fn () => (require $migration)->up());
+    twoCustomers(['name' => 'not this one'], ['name' => 'nor this one']);
 }
 
 describe('preview', function () {
@@ -531,6 +550,24 @@ describe('fingerprint', function () {
         expect(Reconcile::merge($keep, $other)->fingerprint())->toBe($fingerprint);
     });
 
+    it('stays the same when the database gives rows that sort the same in another order', function () {
+        Schema::drop('addresses');
+        Schema::create('addresses', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('customer_id');
+            $table->string('line_1')->collation('nocase');
+            $table->string('city');
+        });
+        [$keep, $other] = twoCustomers();
+        $keep->addresses()->createMany([['line_1' => 'main', 'city' => 'x'], ['line_1' => 'MAIN', 'city' => 'y']]);
+        [$first, $second] = $other->addresses()->createMany([['line_1' => 'main', 'city' => 'x'], ['line_1' => 'MAIN', 'city' => 'y']])->all();
+        $merge = Reconcile::merge($keep, $other);
+        $first->update(['line_1' => 'MAIN', 'city' => 'y']);
+        $second->update(['line_1' => 'main', 'city' => 'x']);
+        expect($merge->preview()->paired['addresses'])->toHaveCount(2)
+            ->and(Reconcile::merge($keep, $other)->fingerprint())->toBe($merge->fingerprint());
+    });
+
     it('does not depend on how the passed records were filled', function () {
         [$keep, $other] = twoCustomers(['vip' => true, 'settings' => ['a' => 1]], ['vip' => true, 'born_on' => '2000-01-01']);
         $fingerprint = Reconcile::merge($keep, $other)->fingerprint();
@@ -541,7 +578,11 @@ describe('fingerprint', function () {
     it('accepts any stored bytes and tells them apart', function (Closure $write) {
         config()->set('reconcile.type_defaults.text', false);
         [$keep, $other] = twoCustomers();
-        $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+        $tag = Tag::create(['name' => 'x']);
+        foreach ([$keep, $other] as $customer) {
+            $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+            $customer->tags()->attach($tag);
+        }
         $fingerprints = [];
         foreach (["\xff", "\xfe", '?', "\u{FFFD}", base64_encode("\xff"), bin2hex("\xff"), ''] as $bytes) {
             $write($other, $bytes);
@@ -551,6 +592,41 @@ describe('fingerprint', function () {
     })->with([
         'in a field' => [fn (Customer $other, string $bytes) => DB::table('customers')->where('id', $other->id)->update(['phone' => $bytes])],
         'in the key of a row' => [fn (Customer $other, string $bytes) => DB::table('addresses')->where('customer_id', $other->id)->update(['line_1' => $bytes])],
+        'in the key of a paired row' => [fn (Customer $other, string $bytes) => DB::table('addresses')->update(['line_1' => $bytes])],
+        'in a field of a paired row' => [fn (Customer $other, string $bytes) => DB::table('addresses')->where('customer_id', $other->id)->update(['city' => $bytes])],
+        'in a column of a paired pivot row' => [fn (Customer $other, string $bytes) => DB::table('customer_tag')->where('customer_id', $other->id)->update(['role' => $bytes])],
+    ]);
+
+    it('reads a paired row the same way twice, and sees it change', function (Closure $give, string $cast, mixed $value, mixed $changed) {
+        [CastAddress::$cityCast, CastTag::$roleCast] = [$cast, $cast];
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('castAddresses', pairOn: ['line_1'])->relation('castTags');
+        [$keep, $other] = twoCustomers();
+        $tag = Tag::create(['name' => 'x']);
+        $give($keep, $tag, $value);
+        $give($other, $tag, $value);
+        $fingerprint = Reconcile::merge($keep, $other)->fingerprint();
+        $this->travel(1)->days();
+        app()->forgetScopedInstances();
+        expect(Reconcile::merge($keep, $other)->fingerprint())->toBe($fingerprint);
+        $give($other, $tag, $changed);
+        expect(Reconcile::merge($keep, $other)->fingerprint())->not->toBe($fingerprint);
+    })->with([
+        'has-many' => [fn (Customer $customer, Tag $tag, mixed $value) => $customer->castAddresses()->updateOrCreate(['line_1' => 'Main 1'], ['city' => $value])],
+        'pivot' => [fn (Customer $customer, Tag $tag, mixed $value) => $customer->castTags()->syncWithoutDetaching([$tag->id => ['role' => $value]])],
+    ])->with([
+        'date' => ['date', '2026-01-01', '2026-01-02'],
+        'datetime' => ['datetime', '2026-01-01 10:00:00', '2026-01-01 10:00:01'],
+        'immutable datetime' => ['immutable_datetime', '2026-01-01 10:00:00', '2026-01-01 10:00:01'],
+        'enum' => [Status::class, Status::Active, Status::Inactive],
+        'decimal' => ['decimal:2', '1.10', '1.20'],
+        'array' => ['array', ['a' => 1], ['a' => 2]],
+        'object' => ['object', ['a' => 1], ['a' => 2]],
+        'collection' => ['collection', ['a' => 1], ['a' => 2]],
+        'array object' => [AsArrayObject::class, ['a' => 1], ['a' => 2]],
+        'encrypted' => ['encrypted', 'x', 'y'],
+        'encrypted array' => ['encrypted:array', ['a' => 1], ['a' => 2]],
+        'encrypted array object' => [AsEncryptedArrayObject::class, ['a' => 1], ['a' => 2]],
+        'encrypted collection' => [AsEncryptedCollection::class, ['a' => 1], ['a' => 2]],
     ]);
 });
 
@@ -577,13 +653,72 @@ describe('a plan from an array', function () {
         $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
         $data = Reconcile::merge($keep, $other)->pick('phone', Choice::Keep)->pick("orders[{$order->id}]", Choice::Leave)->pick('addresses[Main 1]', Choice::Delete)->toArray();
         $merge = ModelMerge::fromArray(json_decode(json_encode($data, JSON_THROW_ON_ERROR), true));
-        expect(array_keys($data))->toBe(['class', 'keep', 'other', 'fingerprint', 'picks'])
-            ->and([$data['class'], $data['keep'], $data['other']])->toBe([Customer::class, $keep->id, $other->id])
+        expect(array_keys($data))->toBe(['class', 'connection', 'keep', 'other', 'fingerprint', 'picks'])
+            ->and([$data['class'], $data['connection'], $data['keep'], $data['other']])->toBe([Customer::class, 'testing', $keep->id, $other->id])
             ->and($data['picks'])->toBe(['name' => 'keep', 'phone' => 'keep', "orders[{$order->id}]" => 'leave', 'addresses[Main 1]' => 'delete'])
             ->and($merge->picks())->toBe($data['picks'])
             ->and($merge->fingerprint())->toBe($data['fingerprint'])
             ->and($merge->toArray())->toBe($data);
     });
+
+    it('reads the records back from the connection they were on', function (Closure $create) {
+        useSecondDatabase();
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('orders')->relation('tags')->relation('profile');
+        [$keep, $other] = [$create(['name' => 'a']), $create(['name' => 'b', 'phone' => '06'])];
+        $order = $other->orders()->create(['status' => 'open']);
+        $tag = Tag::on('second')->create(['name' => 'x']);
+        $keep->tags()->attach($tag, ['role' => 'buyer']);
+        $other->tags()->attach($tag, ['role' => 'owner']);
+        $profile = $other->profile()->create(['bio' => 'x']);
+        $data = Reconcile::merge($keep, $other)->pick('phone', Choice::Keep)->pick("tags[{$tag->id}]", Choice::Delete)->toArray();
+        $merge = ModelMerge::fromArray(json_decode(json_encode($data, JSON_THROW_ON_ERROR), true));
+        expect($data['connection'])->toBe('second')
+            ->and($merge->toArray())->toBe($data)
+            ->and($merge->picks())->toBe(['name' => 'keep', 'phone' => 'keep', "orders[{$order->id}]" => 'take', "tags[{$tag->id}].role" => 'keep', 'profile' => 'take', "tags[{$tag->id}]" => 'delete'])
+            ->and($merge->preview()->moving)->toBe(['orders' => [(string) $order->id], 'tags' => [], 'profile' => [(string) $profile->id]])
+            ->and($merge->changes()->find('name')?->new)->toBe('b');
+    })->with([
+        'on()' => [fn (array $values) => Customer::on('second')->create($values)],
+        'setConnection()' => [fn (array $values) => tap((new Customer($values))->setConnection('second'))->save()],
+    ]);
+
+    it('reads the records back from the same connection when another one is the default by then', function () {
+        useSecondDatabase();
+        $data = Reconcile::merge(...twoCustomers())->toArray();
+        expect(DB::usingConnection('second', fn () => ModelMerge::fromArray($data)->toArray()))->toBe($data);
+    });
+
+    it('accepts a connection the app opened itself, without a line in the config', function () {
+        useSecondDatabase();
+        DB::connectUsing('tenant', ['driver' => 'sqlite', 'database' => ':memory:']);
+        DB::connection('tenant')->setPdo(DB::connection('second')->getPdo())->setReadPdo(null);
+        [$keep, $other] = [Customer::on('tenant')->create(['name' => 'a']), Customer::on('tenant')->create(['name' => 'b'])];
+        $data = Reconcile::merge($keep, $other)->toArray();
+        expect($data['connection'])->toBe('tenant')->and(ModelMerge::fromArray($data)->toArray())->toBe($data);
+    });
+
+    it('accepts a connection name with the suffix Laravel gives it', function () {
+        $file = tempnam(sys_get_temp_dir(), 'reconcile');
+
+        try {
+            useSecondDatabase($file);
+            [$keep, $other] = [Customer::on('second')->create(['name' => 'a']), Customer::on('second')->create(['name' => 'b'])];
+            $data = Reconcile::merge($keep, $other)->toArray();
+            $merge = ModelMerge::fromArray([...$data, 'connection' => 'second::write']);
+        } finally {
+            unlink($file);
+        }
+
+        expect($merge->fingerprint())->toBe($data['fingerprint']);
+    });
+
+    it('refuses a connection that is not configured, naming both records', function (string $connection) {
+        [$keep, $other] = twoCustomers();
+        $data = [...Reconcile::merge($keep, $other)->toArray(), 'connection' => $connection];
+        expect(fn () => ModelMerge::fromArray($data))->toThrow(function (CannotMerge $e) use ($keep, $other, $connection) {
+            expect($e->getMessage())->toContain(Customer::class." {$keep->id}", Customer::class." {$other->id}", "connection {$connection} is not configured");
+        });
+    })->with(['nowhere', 'testing.driver', 'testing.database']);
 
     it('keeps string keys under a custom name as they are', function () {
         Account::$configure = fn (Reconciliation $r) => $r->relation('entries')->retire(Retire::Mark, 'merged_into_id');
@@ -615,6 +750,49 @@ describe('a plan from an array', function () {
         'a new row' => [fn (Customer $other) => $other->orders()->create(['status' => 'open'])],
         'a picked row that is gone' => [fn (Customer $other, Order $order) => $order->forceDelete()],
         'two rows that now share a key' => [fn (Customer $other) => $other->addresses()->create(['line_1' => 'Main 1 ', 'city' => 'x'])],
+    ]);
+
+    it('stops when a field of a paired row changed, on either record', function (Closure $change) {
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('tags')->relation('addresses', pairOn: ['line_1'])->relation('profile');
+        [$keep, $other] = twoCustomers();
+        $tag = Tag::create(['name' => 'x']);
+        foreach ([$keep, $other] as $customer) {
+            $customer->tags()->attach($tag, ['role' => 'buyer']);
+            $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'Utrecht']);
+            $customer->profile()->create(['bio' => 'x']);
+        }
+        $data = Reconcile::merge($keep, $other)->pick('addresses[Main 1]', Choice::Delete)->toArray();
+        expect(ModelMerge::fromArray($data)->toArray())->toBe($data);
+        $change($keep, $other, $tag);
+        expect(fn () => ModelMerge::fromArray($data))->toThrow(StaleMerge::class);
+    })->with([
+        'an address of the other record' => [fn (Customer $keep, Customer $other) => $other->addresses()->update(['city' => 'Gouda'])],
+        'an address of the kept record' => [fn (Customer $keep) => $keep->addresses()->update(['city' => 'Gouda'])],
+        'a pivot row of the other record' => [fn (Customer $keep, Customer $other, Tag $tag) => $other->tags()->updateExistingPivot($tag, ['role' => 'owner'])],
+        'a pivot row of the kept record' => [fn (Customer $keep, Customer $other, Tag $tag) => $keep->tags()->updateExistingPivot($tag, ['role' => 'owner'])],
+        'the has-one of the other record' => [fn (Customer $keep, Customer $other) => $other->profile()->update(['bio' => 'y'])],
+        'the has-one of the kept record' => [fn (Customer $keep) => $keep->profile()->update(['bio' => 'y'])],
+    ]);
+
+    it('goes on when a field of a row that does not pair changed', function (Closure $change) {
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('orders')->relation('tags')->relation('addresses', pairOn: ['line_1'])->relation('profile')->relation('avatar');
+        [$keep, $other] = twoCustomers();
+        foreach ([$keep, $other] as $customer) {
+            $customer->orders()->create(['status' => 'open']);
+            $customer->tags()->attach(Tag::create(['name' => $customer->name]), ['role' => 'buyer']);
+            $customer->addresses()->create(['line_1' => $customer->name, 'city' => 'Utrecht']);
+        }
+        $other->profile()->create(['bio' => 'x']);
+        $keep->avatar()->create(['path' => 'x']);
+        $data = Reconcile::merge($keep, $other)->toArray();
+        $change($keep, $other);
+        expect(ModelMerge::fromArray($data)->toArray())->toBe($data);
+    })->with([
+        'an order' => [fn (Customer $keep, Customer $other) => $other->orders()->update(['status' => 'paid'])],
+        'an address' => [fn (Customer $keep, Customer $other) => $other->addresses()->update(['city' => 'Gouda'])],
+        'a pivot row' => [fn (Customer $keep, Customer $other) => DB::table('customer_tag')->update(['role' => 'owner'])],
+        'a has-one only the other record has' => [fn (Customer $keep, Customer $other) => $other->profile()->update(['bio' => 'y'])],
+        'a has-one only the kept record has' => [fn (Customer $keep) => $keep->avatar()->update(['path' => 'y'])],
     ]);
 
     it('stops on a fingerprint of another plan, and on picks that do not fit', function () {
@@ -651,7 +829,10 @@ describe('a plan from an array', function () {
         'unknown class' => [['class' => 'App\\Nope'], 'App\\Nope'],
         'not a model' => [['class' => stdClass::class], 'stdClass'],
         'abstract model' => [['class' => Model::class], Model::class],
-        'no kept key' => [['keep' => null], 'keep'],
+        'no connection' => [['connection' => null], 'its connection is missing'],
+        'connection of another type' => [['connection' => ['testing']], 'its connection is missing'],
+        'empty connection' => [['connection' => ''], 'its connection is missing'],
+        'no kept key' => [['keep' => null], 'its keep is missing'],
         'kept key of another type' => [['keep' => [1]], 'keep'],
         'other key of another type' => [['other' => 1.5], 'other'],
         'no fingerprint' => [['fingerprint' => null], 'fingerprint'],
@@ -664,6 +845,7 @@ describe('a plan from an array', function () {
 
     it('names the entry that is missing', function () {
         expect(fn () => ModelMerge::fromArray([]))->toThrow(CannotMerge::class, 'class')
-            ->and(fn () => ModelMerge::fromArray(['class' => Customer::class]))->toThrow(CannotMerge::class, 'keep');
+            ->and(fn () => ModelMerge::fromArray(['class' => Customer::class]))->toThrow(CannotMerge::class, 'its connection is missing')
+            ->and(fn () => ModelMerge::fromArray(['class' => Customer::class, 'connection' => 'testing']))->toThrow(CannotMerge::class, 'its keep is missing');
     });
 });

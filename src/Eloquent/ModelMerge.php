@@ -52,7 +52,7 @@ final readonly class ModelMerge
             throw CannotMerge::differentClasses($keep::class, $keepKey, $other::class, $otherKey);
         }
 
-        if ($keep->getConnection()->getName() !== $other->getConnection()->getName()) {
+        if (self::connection($keep) !== self::connection($other)) {
             throw CannotMerge::differentConnections($keep::class, $keepKey, $otherKey);
         }
 
@@ -66,53 +66,24 @@ final readonly class ModelMerge
     }
 
     /**
-     * Rebuilds a plan from toArray() on the records as they are stored now.
+     * Rebuilds a plan from toArray(), from the records as they are stored now.
      *
      * @param  array<array-key, mixed>  $data
      */
     public static function fromArray(array $data): self
     {
         $container = Container::getInstance();
-        $describer = $container->make(ModelDescriber::class);
-
-        $class = $data['class'] ?? null;
-        $keepKey = $data['keep'] ?? null;
-        $otherKey = $data['other'] ?? null;
-        $fingerprint = $data['fingerprint'] ?? null;
-        $picks = $data['picks'] ?? null;
-
-        if (! is_string($class)) {
-            throw CannotMerge::unreadableEntry('class');
-        }
-
-        if (! is_a($class, Model::class, true) || ! $describer->supports($class)) {
-            throw CannotMerge::notAModel($class);
-        }
-
-        if (! is_int($keepKey) && ! is_string($keepKey)) {
-            throw CannotMerge::unreadableEntry('keep');
-        }
-
-        if (! is_int($otherKey) && ! is_string($otherKey)) {
-            throw CannotMerge::unreadableEntry('other');
-        }
-
-        if (! is_string($fingerprint)) {
-            throw CannotMerge::unreadableEntry('fingerprint');
-        }
-
-        if (! is_array($picks)) {
-            throw CannotMerge::unreadableEntry('picks');
-        }
+        $plan = MergeData::read($data, $container);
+        $model = (new $plan->class)->setConnection($plan->connection);
 
         return self::between(
-            self::stored(new $class, $keepKey) ?? throw CannotMerge::notStored($class, $keepKey, $otherKey, 'kept'),
-            self::stored(new $class, $otherKey) ?? throw CannotMerge::notStored($class, $keepKey, $otherKey, 'other'),
-            $describer,
+            self::stored($model, $plan->keep) ?? throw CannotMerge::notStored($plan->class, $plan->keep, $plan->other, 'kept'),
+            self::stored($model, $plan->other) ?? throw CannotMerge::notStored($plan->class, $plan->keep, $plan->other, 'other'),
+            $container->make(ModelDescriber::class),
             $container->make(Sameness::class),
             $container->make(PickPolicy::class),
-            $fingerprint,
-        )->withPicks($picks);
+            $plan->fingerprint,
+        )->withPicks($plan->picks);
     }
 
     public function changes(): ChangeSet
@@ -218,12 +189,13 @@ final readonly class ModelMerge
     }
 
     /**
-     * @return array{class: class-string, keep: int|string, other: int|string, fingerprint: string, picks: array<string, string>}
+     * @return array{class: class-string, connection: string, keep: int|string, other: int|string, fingerprint: string, picks: array<string, string>}
      */
     public function toArray(): array
     {
         return [
             'class' => $this->keep::class,
+            'connection' => self::connection($this->keep),
             'keep' => self::key($this->keep),
             'other' => self::key($this->other),
             'fingerprint' => $this->fingerprint,
@@ -302,6 +274,11 @@ final readonly class ModelMerge
     private static function key(Model $stored): int|string
     {
         return ModelDescriber::keyOf($stored) ?? throw CannotDescribe::field($stored::class, $stored->getKeyName(), 'the record has no key');
+    }
+
+    private static function connection(Model $model): string
+    {
+        return $model->getConnection()->getName() ?? '';
     }
 
     private static function outsideRelatedRows(PickPolicy $policy): PickPolicy

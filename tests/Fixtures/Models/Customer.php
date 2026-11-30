@@ -118,6 +118,12 @@ class Customer extends Model
         return $this->belongsToMany(Tag::class)->using(SealedTag::class)->withPivot('role');
     }
 
+    /** @return BelongsToMany<Tag, $this, CastTag> */
+    public function castTags(): BelongsToMany
+    {
+        return $this->belongsToMany(Tag::class)->using(CastTag::class)->withPivot('role');
+    }
+
     /** @return BelongsToMany<Tag, $this> */
     public function computedTags(): BelongsToMany
     {
@@ -158,6 +164,12 @@ class Customer extends Model
     public function addresses(): HasMany
     {
         return $this->hasMany(Address::class);
+    }
+
+    /** @return HasMany<CastAddress, $this> */
+    public function castAddresses(): HasMany
+    {
+        return $this->hasMany(CastAddress::class);
     }
 
     /** @return HasOne<Profile, $this> */

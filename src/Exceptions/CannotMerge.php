@@ -19,6 +19,11 @@ final class CannotMerge extends ReconcileException
         return self::because($class, $keepKey, $class, $otherKey, 'they are on different database connections');
     }
 
+    public static function unknownConnection(string $class, int|string $keepKey, int|string $otherKey, string $connection): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('the database connection %s is not configured', $connection));
+    }
+
     public static function notStored(string $class, int|string|null $keepKey, int|string|null $otherKey, string $side): self
     {
         return self::because($class, $keepKey, $class, $otherKey, sprintf('the %s record is not in the database', $side));

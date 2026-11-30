@@ -19,6 +19,7 @@ final readonly class Fingerprint
             $keep::class,
             $this->record($keep, $keepSnapshot),
             $this->record($other, $otherSnapshot),
+            $this->pairs($keepSnapshot, $otherSnapshot),
         ], JSON_THROW_ON_ERROR));
     }
 
@@ -40,6 +41,41 @@ final readonly class Fingerprint
             'values' => array_map($this->bytes(...), $this->describer->rawValues($model)),
             'rows' => $rows,
         ];
+    }
+
+    /**
+     * The compared fields of both rows of every pair: the preview shows them. Other rows move as they are and count by their key.
+     *
+     * @return array<string, array{array<string, string>, array<string, string>}>
+     */
+    private function pairs(Snapshot $keep, Snapshot $other): array
+    {
+        $pairs = [];
+
+        foreach (RelatedRow::between($keep, $other, $this->sameness) as $row) {
+            if ($row->kept !== null) {
+                $pairs[$this->bytes($row->path)] = [$this->fields($row->kept), $this->fields($row->other)];
+            }
+        }
+
+        ksort($pairs, SORT_STRING);
+
+        return $pairs;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function fields(Snapshot $row): array
+    {
+        $fields = [];
+
+        foreach ($row->shape->fields as $field) {
+            // Not getAttributes(): after a read through a class cast that writes the cast back, encrypted anew each time.
+            $fields[$field->name] = $this->bytes($row->source instanceof Model ? $row->source->getRawOriginal($field->name) : $row->value($field->name));
+        }
+
+        return $fields;
     }
 
     /**
