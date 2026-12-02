@@ -165,7 +165,7 @@ final readonly class ModelMerge
 
         $relations = array_filter($this->plan->keep->shape->fields, fn (Field $field): bool => $field->shape !== null);
         $moving = $staying = $paired = array_fill_keys(array_map(fn (Field $field): string => $field->name, $relations), []);
-        $movingRows = $stayingRows = [];
+        $movingRows = $stayingRows = $deletingRows = [];
 
         foreach ($this->rows as $row) {
             $choice = $this->choice($row->path);
@@ -180,13 +180,15 @@ final readonly class ModelMerge
             } elseif ($choice !== Choice::Delete) {
                 $staying[$row->relation][] = ['key' => $row->key, 'reason' => $row->kept === null ? 'picked' : 'paired'];
                 $stayingRows[] = $row;
+            } else {
+                $deletingRows[] = $row;
             }
         }
 
         $taken = array_keys($fieldChoices, Choice::Take->value, true);
         $container = Container::getInstance();
-        $links = $container->make(LinkInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $taken);
-        $uniques = $container->make(UniqueInspector::class)->inspect($this->keep, $this->other, $movingRows, $taken);
+        $links = $container->make(LinkInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $deletingRows, $taken);
+        $uniques = $container->make(UniqueInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
         return new MergePreview(
             $fields,

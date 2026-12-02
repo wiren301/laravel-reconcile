@@ -18,11 +18,13 @@ final readonly class LinkInspector
     /**
      * @param  list<RelatedRow>  $moving
      * @param  list<RelatedRow>  $staying
+     * @param  list<RelatedRow>  $deleting
      * @param  list<string>  $taken  the fields that get the other record's value
      * @return array{conflicts: list<Conflict>, notes: list<Note>}
      */
-    public function inspect(Model $keep, Model $other, Reconciliation $settings, array $moving, array $staying, array $taken): array
+    public function inspect(Model $keep, Model $other, Reconciliation $settings, array $moving, array $staying, array $deleting, array $taken): array
     {
+        $remaining = [...$staying, ...array_filter($deleting, fn (RelatedRow $row): bool => $row->isSoftDeleted())];
         $places = array_map(fn (RelationSettings $relation): array => RelationLists::place($other, $relation->name), $settings->relations());
         $isDeleted = $settings->retirement() === Retire::Delete;
         $conflicts = $notes = $selfLinks = [];
@@ -42,7 +44,7 @@ final readonly class LinkInspector
             } elseif ($isDeleted) {
                 $count = $relations === []
                     ? $this->countPointing($link, $keep, $other, $taken)
-                    : $this->countStaying($link, $relations, $staying, $keep, $other, $taken);
+                    : $this->countRemaining($link, $relations, $remaining, $keep, $other, $taken);
 
                 if ($count > 0) {
                     $conflicts[] = $this->deleteConflict($link, $count, $other);
@@ -55,7 +57,7 @@ final readonly class LinkInspector
         }
 
         return [
-            'conflicts' => [...$conflicts, ...$selfLinks, ...$this->movedSelfLinks($places, $moving, $keep, $other)],
+            'conflicts' => [...$conflicts, ...$selfLinks, ...$this->movedSelfLinks($places, $moving, $keep, $other), ...$this->deletedRecords($places, $deleting, $keep, $other)],
             'notes' => $notes,
         ];
     }
@@ -140,10 +142,10 @@ final readonly class LinkInspector
     /**
      * @param  ForeignKey  $link
      * @param  list<string>  $relations  the relations that cover the link
-     * @param  list<RelatedRow>  $staying
+     * @param  list<RelatedRow>  $remaining  rows that stay, and rows that are only soft-deleted
      * @param  list<string>  $taken
      */
-    private function countStaying(array $link, array $relations, array $staying, Model $keep, Model $other, array $taken): int
+    private function countRemaining(array $link, array $relations, array $remaining, Model $keep, Model $other, array $taken): int
     {
         $notCounted = $this->isOwnTable($link['table'], $other)
             ? array_map(fn (Model $record): string => (string) ModelDescriber::keyOf($record), $this->notCounted($link, $keep, $other, $taken))
@@ -151,7 +153,7 @@ final readonly class LinkInspector
         $keys = [];
 
         // By key, because two relations can hold the same rows.
-        foreach ($staying as $row) {
+        foreach ($remaining as $row) {
             if (in_array($row->relation, $relations, true) && ! in_array($row->storedKey(), $notCounted, true)) {
                 $keys[$row->storedKey()] = true;
             }
@@ -218,7 +220,7 @@ final readonly class LinkInspector
         foreach ($moving as $row) {
             $place = $places[$row->relation];
 
-            if (! $this->schema->isSameConnection($keep, $place['related']) || ! $this->isOwnTable($place['related']->getTable(), $keep)) {
+            if (! $this->isToOwnTable($place, $keep)) {
                 continue;
             }
 
@@ -233,6 +235,36 @@ final readonly class LinkInspector
                 $conflicts[] = new Conflict(ConflictKind::SelfLink, $place['table'], [$place['column']], 1, sprintf(
                     'Moving %s would make %s %s point at %s. Let that row stay.', $row->path, $keep::class, ModelDescriber::keyOf($keep), $target,
                 ));
+            }
+        }
+
+        return $conflicts;
+    }
+
+    /**
+     * A row of a relation to the model's own table can be one of the two records. A pivot row never is one.
+     *
+     * @param  array<string, Place>  $places
+     * @param  list<RelatedRow>  $deleting
+     * @return list<Conflict>
+     */
+    private function deletedRecords(array $places, array $deleting, Model $keep, Model $other): array
+    {
+        $conflicts = [];
+
+        foreach ($deleting as $row) {
+            $place = $places[$row->relation];
+
+            if ($place['isPivot'] || ! $this->isToOwnTable($place, $keep)) {
+                continue;
+            }
+
+            foreach (['the kept record' => $keep, 'the record being retired' => $other] as $role => $record) {
+                if ($row->storedKey() === (string) ModelDescriber::keyOf($record)) {
+                    $conflicts[] = new Conflict(ConflictKind::SelfLink, $place['table'], [$place['column']], 1, sprintf(
+                        'Deleting %s would delete %s %s, %s. Pick leave there.', $row->path, $record::class, ModelDescriber::keyOf($record), $role,
+                    ));
+                }
             }
         }
 
@@ -262,9 +294,17 @@ final readonly class LinkInspector
         };
 
         return new Conflict($kind, $link['table'], $link['columns'], $count, sprintf(
-            'Rows in %s that still point at %s %s through %s: %d. Deleting it %s.',
+            'Rows in %s, soft-deleted ones included, that still point at %s %s through %s: %d. Deleting it %s.',
             $link['table'], $other::class, ModelDescriber::keyOf($other), implode(', ', $link['columns']), $count, $effect,
         ));
+    }
+
+    /**
+     * @param  Place  $place
+     */
+    private function isToOwnTable(array $place, Model $model): bool
+    {
+        return $this->schema->isSameConnection($model, $place['related']) && $this->isOwnTable($place['related']->getTable(), $model);
     }
 
     private function isOwnTable(string $table, Model $model): bool

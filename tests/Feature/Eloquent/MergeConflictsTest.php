@@ -770,6 +770,164 @@ describe('unique values of picked fields', function () {
     });
 });
 
+describe('ignored unique indexes', function () {
+    it('names the index that a moving row would break, and passes over it once it is ignored', function (array $ignored, array $conflicts) {
+        // Nobody has an open order, so this index wouldn't break. Its condition can't be seen from here.
+        DB::statement("create unique index Orders_One_Open on orders (customer_id) where status = 'open'");
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('orders')->ignoreUnique(...$ignored));
+        $keep->orders()->create(['status' => 'paid']);
+        $other->orders()->create(['status' => 'paid']);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect(conflictsIn($preview))->toBe($conflicts);
+        foreach ($preview->conflicts as $conflict) {
+            expect($conflict->detail)->toContain('orders_one_open');
+        }
+    })->with([
+        'not ignored' => [[], ['unique_clash orders(customer_id) 1']],
+        'ignored as Laravel gives the name' => [['orders_one_open'], []],
+        'ignored as the index was created' => [['Orders_One_Open'], []],
+    ]);
+
+    it('still checks the other indexes of a moved table', function () {
+        DB::statement("create unique index orders_one_open on orders (customer_id) where status = 'open'");
+        Schema::table('orders', fn (Blueprint $table) => $table->unique(['customer_id', 'status']));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('orders')->ignoreUnique('orders_one_open'));
+        $keep->orders()->create(['status' => 'paid']);
+        $other->orders()->create(['status' => 'paid']);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect(conflictsIn($preview))->toBe(['unique_clash orders(customer_id,status) 1'])
+            ->and($preview->conflicts[0]->detail)->toContain('orders_customer_id_status_unique');
+    });
+
+    it('passes over an index of a pivot table', function () {
+        Schema::table('customer_tag', fn (Blueprint $table) => $table->unique(['customer_id', 'role']));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('tags')->ignoreUnique('customer_tag_customer_id_role_unique'));
+        $keep->tags()->attach(Tag::create(['name' => 'x']), ['role' => 'owner']);
+        $other->tags()->attach(Tag::create(['name' => 'y']), ['role' => 'owner']);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+    });
+
+    it('moves no value for a picked field under an ignored index', function () {
+        Customer::$configure = fn (Reconciliation $r) => $r->ignoreUnique('customers_email_unique');
+        [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b', 'email' => 'a@x.nl'])];
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect($preview->fieldChoices['email'])->toBe('take')->and(conflictsIn($preview))->toBe([])->and($preview->uniqueMoves)->toBe([]);
+    });
+
+    it('gives no conflict for a picked field under an ignored index, and still checks the others', function (array $ignored, array $conflicts) {
+        Vendor::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id')->ignoreUnique(...$ignored);
+        [$keep, $other] = [Vendor::create(vendorRow(region: 'north')), Vendor::create(vendorRow(email: 'a@x.nl', region: 'south'))];
+        Vendor::create(vendorRow(email: 'a@x.nl', region: 'north'));
+        $preview = Reconcile::merge($keep, $other)->pick('slug', Choice::Take)->preview();
+        expect(conflictsIn($preview))->toBe(array_values($conflicts))->and($preview->uniqueMoves)->toBe([]);
+        foreach (array_keys($conflicts) as $position => $index) {
+            expect($preview->conflicts[$position]->detail)->toContain($index);
+        }
+    })->with([
+        'none' => [[], [
+            'vendors_email_region_unique' => 'unique_value_held_elsewhere vendors(email,region) 1',
+            'vendors_slug_unique' => 'unique_value_cannot_clear vendors(slug) 1',
+        ]],
+        'one' => [['vendors_slug_unique'], ['vendors_email_region_unique' => 'unique_value_held_elsewhere vendors(email,region) 1']],
+        'the other' => [['vendors_email_region_unique'], ['vendors_slug_unique' => 'unique_value_cannot_clear vendors(slug) 1']],
+        'both' => [['vendors_email_region_unique', 'vendors_slug_unique'], []],
+    ]);
+
+    it('adds up the indexes of several calls', function () {
+        $reconciliation = (new Reconciliation(Customer::class))->ignoreUnique('a', 'b')->ignoreUnique('c');
+        expect($reconciliation->ignoredUniques())->toBe(['a', 'b', 'c']);
+    });
+});
+
+describe('deleting one of the two records as a related row', function () {
+    it('stops when the kept record is the paired row to delete', function (Closure $relate, string $path, bool $pick) {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $relate($r, $pick ? Shared::Leave : Shared::Delete));
+        $keep->update(['referrer_id' => $other->id]);
+        // Pairs with the kept record by name, as a row of the other one.
+        Member::create(['name' => 'a', 'referrer_id' => $keep->id]);
+        $merge = Reconcile::merge($keep, $other);
+        $merge = $pick ? $merge->pick($path, Choice::Delete) : $merge;
+        $preview = $merge->preview();
+        expect($preview->paired[explode('[', $path)[0]][0]['choice'])->toBe('delete')
+            ->and(conflictsIn($preview))->toBe(['self_link members(referrer_id) 1'])
+            ->and($preview->conflicts[0]->detail)->toContain($path, Member::class." {$keep->id}", 'kept')
+            ->and(conflictsIn($merge->pick($path, Choice::Leave)->preview()))->toBe([]);
+    })->with([
+        'has-many' => [fn (Reconciliation $r, Shared $shared) => $r->relation('referrals', pairOn: ['name'], shared: $shared), 'referrals[a]'],
+        'has-one' => [fn (Reconciliation $r, Shared $shared) => $r->relation('referral', shared: $shared), 'referral'],
+    ])->with(['from a pick' => [true], 'from the relation' => [false]]);
+
+    it('stops when the other record is its own paired row to delete', function (bool $pick) {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('referrals', pairOn: ['name'], shared: $pick ? Shared::Leave : Shared::Delete));
+        $other->update(['referrer_id' => $other->id]);
+        Member::create(['name' => 'b', 'referrer_id' => $keep->id]);
+        $merge = Reconcile::merge($keep, $other)->pick('referrer_id', Choice::Keep);
+        $merge = $pick ? $merge->pick('referrals[b]', Choice::Delete) : $merge;
+        $preview = $merge->preview();
+        expect(conflictsIn($preview))->toBe(['self_link members(referrer_id) 1'])
+            ->and($preview->conflicts[0]->detail)->toContain('referrals[b]', Member::class." {$other->id}", 'retired')
+            ->and(conflictsIn($merge->pick('referrals[b]', Choice::Leave)->preview()))->toBe([]);
+    })->with(['from a pick' => [true], 'from the relation' => [false]]);
+
+    it('lets any other paired row be deleted, and a pivot row that links to either record', function () {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('referrals', pairOn: ['name'], shared: Shared::Delete)
+            ->relation('friends', shared: Shared::Delete)->ignoreLink('member_links', 'friend_id'));
+        foreach ([$keep, $other] as $member) {
+            Member::create(['name' => 'c', 'referrer_id' => $member->id]);
+            $member->friends()->attach([$keep->id, $other->id]);
+        }
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect([count($preview->paired['referrals']), count($preview->paired['friends'])])->toBe([1, 2])->and(conflictsIn($preview))->toBe([]);
+    });
+});
+
+describe('paired rows that are only soft-deleted', function () {
+    it('counts them as still pointing at a record that is deleted', function (string $onDelete, string $kind, bool $pick) {
+        Schema::drop('orders');
+        DB::statement("create table orders (id integer primary key, customer_id integer references customers (id) on delete {$onDelete}, status varchar, archived integer default 0, deleted_at datetime, created_at datetime, updated_at datetime)");
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->retire(Retire::Delete)
+            ->relation('orders', pairOn: ['status'], shared: $pick ? Shared::Leave : Shared::Delete));
+        $keep->orders()->createMany([['status' => 'open'], ['status' => 'paid']]);
+        $other->orders()->createMany([['status' => 'open'], ['status' => 'paid']]);
+        $merge = Reconcile::merge($keep, $other);
+        // From a pick one row stays and one is deleted: both are counted, each once.
+        $merge = $pick ? $merge->pick('orders[open]', Choice::Delete) : $merge;
+        $preview = $merge->preview();
+        expect(conflictsIn($preview))->toBe(["{$kind} orders(customer_id) 2"])->and($preview->conflicts[0]->detail)->toContain('soft-deleted');
+    })->with([
+        'cascade' => ['cascade', 'delete_cascades'],
+        'set null' => ['set null', 'delete_nullifies'],
+        'restrict' => ['restrict', 'delete_blocked'],
+    ])->with(['from a pick' => [true], 'from the relation' => [false]]);
+
+    it('counts one from a has-one', function () {
+        Customer::resolveRelationUsing('onlyOrder', fn (Customer $customer) => $customer->hasOne(Order::class));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('onlyOrder'));
+        $keep->orders()->create(['status' => 'open']);
+        $other->orders()->create(['status' => 'paid']);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->pick('onlyOrder', Choice::Delete)->preview()))->toBe(['delete_blocked orders(customer_id) 1']);
+    });
+
+    it('does not count rows that are really gone: no soft deletes, or a pivot table', function () {
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->retire(Retire::Delete)
+            ->relation('addresses', pairOn: ['line_1'], shared: Shared::Delete)->relation('tags', shared: Shared::Delete)->relation('profile', shared: Shared::Delete));
+        $tag = Tag::create(['name' => 'x']);
+        foreach ([$keep, $other] as $customer) {
+            $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+            $customer->tags()->attach($tag);
+            $customer->profile()->create(['bio' => 'x']);
+        }
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+    });
+
+    it('lets them point at a record that is kept as retired', function () {
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('orders', pairOn: ['status'], shared: Shared::Delete));
+        $keep->orders()->create(['status' => 'open']);
+        $other->orders()->create(['status' => 'open']);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+    });
+});
+
 describe('a relation on another column', function () {
     it('refuses to merge over it, and still compares', function (Closure $make, string $relation, string $column) {
         [$keep, $other] = $make();

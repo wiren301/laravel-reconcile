@@ -109,6 +109,14 @@ final readonly class RelatedRow
     }
 
     /**
+     * Whether deleting the row leaves it in its table, with its foreign key. A pivot row is deleted by query.
+     */
+    public function isSoftDeleted(): bool
+    {
+        return $this->other->source !== null && method_exists($this->other->source, 'getDeletedAtColumn');
+    }
+
+    /**
      * A key from the database as storedKey() gives it.
      */
     public static function text(mixed $key): string

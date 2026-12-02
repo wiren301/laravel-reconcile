@@ -22,6 +22,9 @@ final class Reconciliation
     /** @var list<array{table: string, column: string}> */
     private array $ignoredLinks = [];
 
+    /** @var list<string> */
+    private array $ignoredUniques = [];
+
     private ?Retire $retirement = null;
 
     private ?string $markColumn = null;
@@ -65,6 +68,18 @@ final class Reconciliation
     public function ignoreLink(string $table, string $column): self
     {
         $this->ignoredLinks[] = ['table' => $table, 'column' => $column];
+
+        return $this;
+    }
+
+    /**
+     * Leaves unique indexes out of the checks of a merge, by the name the database gives them: on the model's own
+     * table, a related table or a pivot table. Meant for an index on part of the rows or on an expression, which looks
+     * like a plain one from here. If a merge does break an ignored index, the database refuses it.
+     */
+    public function ignoreUnique(string ...$indexes): self
+    {
+        $this->ignoredUniques = [...$this->ignoredUniques, ...array_values($indexes)];
 
         return $this;
     }
@@ -119,6 +134,14 @@ final class Reconciliation
     public function ignoredLinks(): array
     {
         return $this->ignoredLinks;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function ignoredUniques(): array
+    {
+        return $this->ignoredUniques;
     }
 
     public function retirement(): ?Retire
