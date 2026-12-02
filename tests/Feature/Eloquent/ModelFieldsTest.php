@@ -1,7 +1,10 @@
 <?php
 
 use Illuminate\Database\Eloquent\Casts\AsCollection;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Eloquent\ModelDescriber;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
@@ -9,6 +12,7 @@ use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\CannotMerge;
 use IonDonos\Reconcile\Facades\Reconcile;
+use IonDonos\Reconcile\Rules\IgnoreCase;
 use IonDonos\Reconcile\Tests\Fixtures\Models\AccountEntry;
 use IonDonos\Reconcile\Tests\Fixtures\Models\CountedOrder;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
@@ -23,6 +27,50 @@ it('takes a model\'s fields from its columns, leaving out keys, timestamps and h
 it('leaves out the mark column and ignored ones, and brings back an included hidden one', function () {
     Customer::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id')->ignore('phone')->include('secret');
     expect(fieldNames(Customer::class))->toBe(['name', 'nickname', 'email', 'vip', 'status', 'born_on', 'settings', 'secret', 'private_note']);
+});
+
+it('leaves out a column the database computes, stored or not, whatever the settings say', function () {
+    Schema::drop('tags');
+    DB::statement("create table tags (id integer primary key, name varchar, slug varchar generated always as (lower(name)) stored, label varchar generated always as (name || '!') virtual)");
+    expect(fieldNames(Tag::class))->toBe(['name']);
+
+    // Hidden on the model, so this is what include() brings back.
+    Schema::table('customers', fn (Blueprint $table) => $table->dropColumn('secret'));
+    Schema::table('customers', fn (Blueprint $table) => $table->string('secret')->virtualAs('lower(name)'));
+    Customer::$configure = fn (Reconciliation $r) => $r->include('secret')->rule('secret', new IgnoreCase);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b', 'phone' => '06'])];
+    expect(fieldNames(Customer::class))->not->toContain('secret')
+        ->and(paths(Reconcile::diff($keep->fresh(), $other->fresh())))->toBe(['name', 'phone'])
+        ->and(Reconcile::merge($keep, $other)->preview()->fieldChoices)->toBe(['name' => 'keep', 'phone' => 'take']);
+});
+
+it('leaves out a computed column of a related row, unless the relation pairs on it', function (?array $pairOn, array $fields) {
+    Schema::table('addresses', fn (Blueprint $table) => $table->string('line_key')->virtualAs('lower(line_1)'));
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('addresses', pairOn: $pairOn);
+    expect(array_map(fn (Field $field): string => $field->name, Reconcile::shape(Customer::class)->field('addresses')->shape->fields))->toBe($fields);
+})->with([
+    'pairs on the primary key' => [null, ['id', 'line_1', 'city']],
+    'pairs on another column' => [['line_1'], ['line_1', 'city']],
+    'pairs on the computed one' => [['line_key'], ['line_key', 'line_1', 'city']],
+]);
+
+it('pairs rows on a computed column', function () {
+    Schema::table('addresses', fn (Blueprint $table) => $table->string('line_key')->virtualAs('lower(line_1)'));
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('addresses', pairOn: ['line_key']);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'a'])];
+    $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+    $other->addresses()->create(['line_1' => 'MAIN 1', 'city' => 'x']);
+    expect(paths(Reconcile::diff($keep->fresh(), $other->fresh())))->toBe(['addresses[main 1].line_1'])
+        ->and(Reconcile::merge($keep, $other)->preview()->paired['addresses'])->toHaveCount(1);
+});
+
+it('leaves out a computed column of a pivot, unless the related record goes by it', function () {
+    Schema::drop('customer_tag');
+    DB::statement('create table customer_tag (customer_id integer, tag_ref varchar, tag_id integer generated always as (cast(substr(tag_ref, 2) as integer)) virtual, role varchar, role_key varchar generated always as (lower(role)) virtual)');
+    Customer::resolveRelationUsing('referredTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class, 'customer_tag')->withPivot('role', 'role_key'));
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('referredTags');
+    $shape = Reconcile::shape(Customer::class)->field('referredTags')->shape;
+    expect(array_map(fn (Field $field): string => $field->name, $shape->fields))->toBe(['tag_id', 'role'])->and($shape->key)->toBe(['tag_id']);
 });
 
 it('types fields from casts first, then columns', function () {

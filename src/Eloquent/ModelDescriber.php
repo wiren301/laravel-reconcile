@@ -218,7 +218,7 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             $left[] = $model->getDeletedAtColumn();
         }
 
-        $left = [...$left, ...array_diff($model->getHidden(), $settings->included())];
+        $left = [...$left, ...array_diff($model->getHidden(), $settings->included()), ...$this->computed($this->schema->connectionName($model), $model->getTable())];
         $fields = [];
 
         foreach ($this->schema->columns($this->schema->connectionName($model), $model->getTable()) as $column) {
@@ -228,6 +228,16 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         }
 
         return $fields;
+    }
+
+    /**
+     * The columns whose value the database works out from others. It accepts no write to them.
+     *
+     * @return list<string>
+     */
+    private function computed(string $connection, string $table): array
+    {
+        return array_column(array_filter($this->schema->columns($connection, $table), fn (array $column): bool => $column['generation'] !== null), 'name');
     }
 
     private function relationField(Model $model, RelationSettings $settings): Field
@@ -242,15 +252,16 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         if ($relation instanceof BelongsToMany) {
             $key = $relation->getRelatedPivotKeyName();
             $columns = [$key];
-            $timestamps = $relation->withTimestamps ? [$relation->createdAt(), $relation->updatedAt()] : [];
+            $connection = $this->schema->connectionName($relation->getRelated());
+            $left = [...$relation->withTimestamps ? [$relation->createdAt(), $relation->updatedAt()] : [], ...$this->computed($connection, $relation->getTable())];
 
             foreach ($relation->getPivotColumns() as $column) {
-                if (! in_array($column, $timestamps, true)) {
+                if (! in_array($column, $left, true)) {
                     $columns[] = is_string($column) ? $column : throw CannotDescribe::field($model::class, $name, 'it selects a pivot column by an expression');
                 }
             }
 
-            $fields = $this->namedFields($model, $name, $relation->newPivot(), $this->schema->connectionName($relation->getRelated()), array_values(array_unique($columns)));
+            $fields = $this->namedFields($model, $name, $relation->newPivot(), $connection, array_values(array_unique($columns)));
 
             return new Field($name, FieldType::RecordList, false, shape: new Shape($relation->getTable(), $fields, [$key]));
         }
