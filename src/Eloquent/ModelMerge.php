@@ -187,7 +187,9 @@ final readonly class ModelMerge
 
         $taken = array_keys($fieldChoices, Choice::Take->value, true);
         $container = Container::getInstance();
-        $links = $container->make(LinkInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $deletingRows, $taken);
+        $linkInspector = $container->make(LinkInspector::class);
+        $links = $linkInspector->inspect($this->keep, $this->other, $this->settings, $stayingRows, $deletingRows, $taken);
+        $selfLinks = $container->make(SelfLinkInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken);
         $uniques = $container->make(UniqueInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
         return new MergePreview(
@@ -196,7 +198,7 @@ final readonly class ModelMerge
             $moving,
             $staying,
             $paired,
-            [...$links['conflicts'], ...$uniques['conflicts']],
+            [...$links['conflicts'], ...$selfLinks, ...$uniques['conflicts'], ...$linkInspector->clearedValues($this->other, array_keys($uniques['moves']))],
             $links['notes'],
             $uniques['moves'],
         );

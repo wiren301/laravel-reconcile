@@ -4,8 +4,17 @@ namespace IonDonos\Reconcile\Eloquent;
 
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Schema\Builder;
+use Illuminate\Support\Arr;
 
+/**
+ * Tables go by the name Laravel reaches them by, with their schema in front when it isn't the default one. A table that
+ * Laravel can't name goes by the name the database has for it, in double quotes: one without the connection's prefix, or
+ * with a dot or " as " in its name.
+ *
+ * @phpstan-type ForeignKey array{table: string, columns: list<string>, foreign_columns: list<string>, on_delete: string}
+ */
 final class SchemaCache
 {
     /** @var array<string, list<array{name: string, type: string, type_name: string, collation: string|null, nullable: bool, default: mixed, auto_increment: bool, comment: string|null, generation: array{type: string, expression: string|null}|null}>> */
@@ -17,7 +26,7 @@ final class SchemaCache
     /** @var array<string, list<array{name: string|null, columns: list<string>, foreign_schema: string|null, foreign_table: string, foreign_columns: list<string>, on_update: string|null, on_delete: string|null}>> */
     private array $foreignKeys = [];
 
-    /** @var array<string, list<array{table: string, columns: list<string>, foreign_columns: list<string>, on_delete: string}>> */
+    /** @var array<string, list<ForeignKey>> */
     private array $referencing = [];
 
     /** @var array<string, string|null> */
@@ -46,14 +55,13 @@ final class SchemaCache
      */
     public function foreignKeys(string $connection, string $table): array
     {
-        return $this->foreignKeys[$connection.'.'.$table] ??= $this->schema($connection)->getForeignKeys($table);
+        return $this->foreignKeys[$connection.'.'.$table] ??= $this->readForeignKeys($connection, $table);
     }
 
     /**
-     * Every foreign key that points at the table, from any schema. A table outside the default schema comes with its
-     * schema in front. A table that the connection can't name, because it lacks the connection's prefix, is left out.
+     * Every foreign key that points at the table, from any schema.
      *
-     * @return list<array{table: string, columns: list<string>, foreign_columns: list<string>, on_delete: string}>
+     * @return list<ForeignKey>
      */
     public function referencing(string $connection, string $table): array
     {
@@ -61,12 +69,23 @@ final class SchemaCache
     }
 
     /**
-     * Whether two table names, each with or without a schema, are the same table on this connection.
+     * A query on the rows of a table, where they were written.
      */
+    public function rows(string $connection, string $table): QueryBuilder
+    {
+        return $this->database->connection($connection)
+            ->table($this->isQuoted($table) ? new ExactTable(...$this->locate($connection, $table)) : $table)
+            ->useWritePdo();
+    }
+
     public function isSameTable(string $connection, string $a, string $b): bool
     {
-        // SQLite, and MySQL on some systems, don't tell names apart by case and report them in either one.
-        return strcasecmp($this->qualified($connection, $a), $this->qualified($connection, $b)) === 0;
+        return $this->isSameLocation($this->locate($connection, $a), $this->locate($connection, $b));
+    }
+
+    public function isTableOf(Model $model, string $table): bool
+    {
+        return $this->isSameTable($this->connectionName($model), $model->getTable(), $table);
     }
 
     public function connectionName(Model $model): string
@@ -80,25 +99,20 @@ final class SchemaCache
     }
 
     /**
-     * @return list<array{table: string, columns: list<string>, foreign_columns: list<string>, on_delete: string}>
+     * @return list<ForeignKey>
      */
     private function findReferencing(string $connection, string $table): array
     {
+        $target = $this->locate($connection, $table);
         $found = [];
 
         foreach ($this->schema($connection)->getTables() as $row) {
-            $child = $this->reference($connection, $row['schema'], $row['name']);
-
-            if ($child === null) {
-                continue;
-            }
+            $child = $this->nameOf($connection, $row['schema'], $row['name']);
 
             foreach ($this->foreignKeys($connection, $child) as $key) {
-                $parent = $this->reference($connection, $key['foreign_schema'] ?? $row['schema'], $key['foreign_table']);
-
-                if ($parent !== null && $this->isSameTable($connection, $parent, $table)) {
+                if ($this->isSameLocation($target, [$key['foreign_schema'] ?? $row['schema'] ?? $this->defaultSchema($connection), $key['foreign_table']])) {
                     $found[] = [
-                        'table' => $row['schema'] === $this->defaultSchema($connection) ? $this->withoutSchema($child) : $child,
+                        'table' => $child,
                         'columns' => $key['columns'],
                         // SQLite names no column when the key was declared without one; it then means the primary key.
                         'foreign_columns' => $key['foreign_columns'] === [''] ? $this->primaryKey($connection, $table) : $key['foreign_columns'],
@@ -112,30 +126,68 @@ final class SchemaCache
     }
 
     /**
-     * A table from the database under the name Laravel reaches it by, without the prefix it adds itself.
+     * @return list<array{name: string|null, columns: list<string>, foreign_schema: string|null, foreign_table: string, foreign_columns: list<string>, on_update: string|null, on_delete: string|null}>
      */
-    private function reference(string $connection, ?string $schema, string $name): ?string
+    private function readForeignKeys(string $connection, string $table): array
     {
-        $prefix = $this->database->connection($connection)->getTablePrefix();
-
-        // Laravel reads a dot as the end of a schema's name.
-        if (! str_starts_with($name, $prefix) || str_contains($name, '.')) {
-            return null;
+        if (! $this->isQuoted($table)) {
+            return $this->schema($connection)->getForeignKeys($table);
         }
 
-        return ($schema === null ? '' : $schema.'.').substr($name, strlen($prefix));
+        // What getForeignKeys() does, without the prefix it adds and the dots it splits on.
+        $database = $this->database->connection($connection);
+        $database->getSchemaBuilder();
+        $query = $database->getSchemaGrammar()->compileForeignKeys(...$this->locate($connection, $table));
+        $keys = [];
+
+        foreach ($database->cursor($query, [], false) as $key) {
+            $keys[] = Arr::mapWithKeys(get_object_vars($key), fn (mixed $value, int|string $name): array => [(string) $name => $value]);
+        }
+
+        return $database->getPostProcessor()->processForeignKeys($keys);
     }
 
-    private function qualified(string $connection, string $table): string
+    private function nameOf(string $connection, ?string $schema, string $table): string
     {
-        $schema = $this->defaultSchema($connection);
+        $prefix = $this->database->connection($connection)->getTablePrefix();
+        $schema = $schema === $this->defaultSchema($connection) ? '' : $schema ?? '';
+        $hasName = str_starts_with($table, $prefix) && preg_match('/\.| as /i', $schema.$table) === 0;
 
-        return str_contains($table, '.') || $schema === null ? $table : $schema.'.'.$table;
+        return ($schema === '' ? '' : $schema.'.').($hasName ? substr($table, strlen($prefix)) : '"'.$table.'"');
     }
 
-    private function withoutSchema(string $table): string
+    private function isQuoted(string $table): bool
     {
-        return substr($table, (int) strrpos('.'.$table, '.'));
+        return str_ends_with($table, '"');
+    }
+
+    /**
+     * The schema and the name of a table as the database has them.
+     *
+     * @return array{string|null, string}
+     */
+    private function locate(string $connection, string $table): array
+    {
+        if ($this->isQuoted($table) && preg_match('/^(?:([^"]+)\.)?"(.+)"$/s', $table, $parts, PREG_UNMATCHED_AS_NULL) === 1) {
+            return [$parts[1] ?? $this->defaultSchema($connection), (string) $parts[2]];
+        }
+
+        $dot = strrpos($table, '.');
+        $prefix = $this->database->connection($connection)->getTablePrefix();
+
+        return $dot === false
+            ? [$this->defaultSchema($connection), $prefix.$table]
+            : [substr($table, 0, $dot), $prefix.substr($table, $dot + 1)];
+    }
+
+    /**
+     * @param  array{string|null, string}  $a
+     * @param  array{string|null, string}  $b
+     */
+    private function isSameLocation(array $a, array $b): bool
+    {
+        // SQLite, and MySQL on some systems, don't tell names apart by case and report them in either one.
+        return strcasecmp($a[0] ?? '', $b[0] ?? '') === 0 && strcasecmp($a[1], $b[1]) === 0;
     }
 
     /**

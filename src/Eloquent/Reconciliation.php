@@ -65,6 +65,10 @@ final class Reconciliation
         return $this;
     }
 
+    /**
+     * Leaves the rows behind a foreign key where they are, by the names a conflict or note gives it. A table without the
+     * connection's prefix, or with a dot in its name, goes in double quotes there: ignoreLink('"old.files"', 'vendor_id').
+     */
     public function ignoreLink(string $table, string $column): self
     {
         $this->ignoredLinks[] = ['table' => $table, 'column' => $column];

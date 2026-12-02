@@ -3,31 +3,30 @@
 namespace IonDonos\Reconcile\Eloquent;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
 
 /**
- * Finds what still points at the other record after the planned moves, and what would point at itself.
+ * Finds what still points at the other record after the planned moves.
  *
  * @phpstan-import-type Place from RelationLists
- *
- * @phpstan-type ForeignKey array{table: string, columns: list<string>, foreign_columns: list<string>, on_delete: string}
+ * @phpstan-import-type ForeignKey from SchemaCache
  */
 final readonly class LinkInspector
 {
     public function __construct(private SchemaCache $schema) {}
 
     /**
-     * @param  list<RelatedRow>  $moving
      * @param  list<RelatedRow>  $staying
      * @param  list<RelatedRow>  $deleting
      * @param  list<string>  $taken  the fields that get the other record's value
      * @return array{conflicts: list<Conflict>, notes: list<Note>}
      */
-    public function inspect(Model $keep, Model $other, Reconciliation $settings, array $moving, array $staying, array $deleting, array $taken): array
+    public function inspect(Model $keep, Model $other, Reconciliation $settings, array $staying, array $deleting, array $taken): array
     {
         $remaining = [...$staying, ...array_filter($deleting, fn (RelatedRow $row): bool => $row->isSoftDeleted())];
         $places = array_map(fn (RelationSettings $relation): array => RelationLists::place($other, $relation->name), $settings->relations());
         $isDeleted = $settings->retirement() === Retire::Delete;
-        $conflicts = $notes = $selfLinks = [];
+        $conflicts = $notes = [];
 
         foreach ($this->schema->referencing($this->schema->connectionName($other), $other->getTable()) as $link) {
             $relations = array_keys(array_filter($places, fn (array $place): bool => $this->covers($place, $link, $other)));
@@ -50,16 +49,35 @@ final readonly class LinkInspector
                     $conflicts[] = $this->deleteConflict($link, $count, $other);
                 }
             }
+        }
 
-            if ($this->isOwnTable($link['table'], $other) && ($selfLink = $this->pickedSelfLink($link, $keep, $other, $taken)) !== null) {
-                $selfLinks[] = $selfLink;
+        return ['conflicts' => $conflicts, 'notes' => $notes];
+    }
+
+    /**
+     * A value that a merge clears on the other record takes the links of the rows that point at it along, or is refused,
+     * depending on the foreign key. Clearing comes first, so no pick for such a row's own column prevents it.
+     *
+     * @param  list<string>  $cleared  the fields that are cleared on the other record
+     * @return list<Conflict>
+     */
+    public function clearedValues(Model $other, array $cleared): array
+    {
+        $conflicts = [];
+
+        foreach ($this->schema->referencing($this->schema->connectionName($other), $other->getTable()) as $link) {
+            $fields = implode(', ', array_intersect($link['foreign_columns'], $cleared));
+            $count = $fields === '' ? 0 : (int) $this->pointing($link, $other)?->count();
+
+            if ($count > 0) {
+                $conflicts[] = new Conflict(ConflictKind::UniqueValueReferenced, $link['table'], $link['columns'], $count, sprintf(
+                    'Taking %s needs it cleared on %s %s first, and rows in %s point at it through %s: %d. Pick keep for %s.',
+                    $fields, $other::class, ModelDescriber::keyOf($other), $link['table'], implode(', ', $link['columns']), $count, $fields,
+                ));
             }
         }
 
-        return [
-            'conflicts' => [...$conflicts, ...$selfLinks, ...$this->movedSelfLinks($places, $moving, $keep, $other), ...$this->deletedRecords($places, $deleting, $keep, $other)],
-            'notes' => $notes,
-        ];
+        return $conflicts;
     }
 
     /**
@@ -85,7 +103,7 @@ final readonly class LinkInspector
     {
         $column = $this->linkColumn($link, $model);
 
-        if ($column === $settings->markColumn() && $this->isOwnTable($link['table'], $model)) {
+        if ($column === $settings->markColumn() && $this->schema->isTableOf($model, $link['table'])) {
             return true;
         }
 
@@ -117,26 +135,38 @@ final readonly class LinkInspector
      */
     private function countPointing(array $link, Model $keep, Model $other, array $taken): int
     {
-        $query = $other->getConnection()->table($link['table'])->useWritePdo();
+        $query = $this->pointing($link, $other);
 
-        foreach ($link['columns'] as $position => $column) {
-            $value = $other->getRawOriginal($link['foreign_columns'][$position]);
-
-            // where(column, null) would become "is null", and a foreign key with a null in it points at nothing.
-            if ($value === null) {
-                return 0;
-            }
-
-            $query->where($column, '=', $value);
-        }
-
-        if ($this->isOwnTable($link['table'], $other)) {
+        if ($query !== null && $this->schema->isTableOf($other, $link['table'])) {
             foreach ($this->notCounted($link, $keep, $other, $taken) as $record) {
                 $query->where($record->getKeyName(), '!=', ModelDescriber::keyOf($record));
             }
         }
 
-        return $query->count();
+        return (int) $query?->count();
+    }
+
+    /**
+     * The rows that point at the record through a foreign key, or null when the record holds nothing to point at.
+     *
+     * @param  ForeignKey  $link
+     */
+    private function pointing(array $link, Model $record): ?Builder
+    {
+        $query = $this->schema->rows($this->schema->connectionName($record), $link['table']);
+
+        foreach ($link['columns'] as $position => $column) {
+            $value = $record->getRawOriginal($link['foreign_columns'][$position]);
+
+            // where(column, null) would become "is null", and a foreign key with a null in it points at nothing.
+            if ($value === null) {
+                return null;
+            }
+
+            $query->where($column, '=', $value);
+        }
+
+        return $query;
     }
 
     /**
@@ -147,7 +177,7 @@ final readonly class LinkInspector
      */
     private function countRemaining(array $link, array $relations, array $remaining, Model $keep, Model $other, array $taken): int
     {
-        $notCounted = $this->isOwnTable($link['table'], $other)
+        $notCounted = $this->schema->isTableOf($other, $link['table'])
             ? array_map(fn (Model $record): string => (string) ModelDescriber::keyOf($record), $this->notCounted($link, $keep, $other, $taken))
             : [];
         $keys = [];
@@ -177,102 +207,6 @@ final readonly class LinkInspector
 
     /**
      * @param  ForeignKey  $link
-     * @param  list<string>  $taken
-     */
-    private function pickedSelfLink(array $link, Model $keep, Model $other, array $taken): ?Conflict
-    {
-        $picked = array_values(array_intersect($link['columns'], $taken));
-
-        if ($picked === []) {
-            return null;
-        }
-
-        $keepKey = ModelDescriber::keyOf($keep);
-        $query = $keep->newModelQuery()->toBase()->useWritePdo()->whereIn($keep->getKeyName(), [$keepKey, ModelDescriber::keyOf($other)]);
-
-        foreach ($link['columns'] as $position => $column) {
-            $value = (in_array($column, $taken, true) ? $other : $keep)->getRawOriginal($column);
-
-            if ($value === null) {
-                return null;
-            }
-
-            $query->where($link['foreign_columns'][$position], '=', $value);
-        }
-
-        $target = $query->value($keep->getKeyName());
-
-        return $target === null ? null : new Conflict(ConflictKind::SelfLink, $link['table'], $link['columns'], 1, sprintf(
-            'Taking %s would make %s %s point at %s. Pick keep there.',
-            implode(', ', $picked), $keep::class, $keepKey, $target === $keepKey ? 'itself' : 'the record being retired',
-        ));
-    }
-
-    /**
-     * @param  array<string, Place>  $places
-     * @param  list<RelatedRow>  $moving
-     * @return list<Conflict>
-     */
-    private function movedSelfLinks(array $places, array $moving, Model $keep, Model $other): array
-    {
-        $conflicts = [];
-
-        foreach ($moving as $row) {
-            $place = $places[$row->relation];
-
-            if (! $this->isToOwnTable($place, $keep)) {
-                continue;
-            }
-
-            $target = match ($row->storedKey()) {
-                RelatedRow::text($keep->getRawOriginal($place['relatedKey'])) => 'itself',
-                // Only a pivot row makes the kept record point at the retired one; in a child table it is the other way round.
-                $place['isPivot'] ? RelatedRow::text($other->getRawOriginal($place['relatedKey'])) : null => 'the record being retired',
-                default => null,
-            };
-
-            if ($target !== null) {
-                $conflicts[] = new Conflict(ConflictKind::SelfLink, $place['table'], [$place['column']], 1, sprintf(
-                    'Moving %s would make %s %s point at %s. Let that row stay.', $row->path, $keep::class, ModelDescriber::keyOf($keep), $target,
-                ));
-            }
-        }
-
-        return $conflicts;
-    }
-
-    /**
-     * A row of a relation to the model's own table can be one of the two records. A pivot row never is one.
-     *
-     * @param  array<string, Place>  $places
-     * @param  list<RelatedRow>  $deleting
-     * @return list<Conflict>
-     */
-    private function deletedRecords(array $places, array $deleting, Model $keep, Model $other): array
-    {
-        $conflicts = [];
-
-        foreach ($deleting as $row) {
-            $place = $places[$row->relation];
-
-            if ($place['isPivot'] || ! $this->isToOwnTable($place, $keep)) {
-                continue;
-            }
-
-            foreach (['the kept record' => $keep, 'the record being retired' => $other] as $role => $record) {
-                if ($row->storedKey() === (string) ModelDescriber::keyOf($record)) {
-                    $conflicts[] = new Conflict(ConflictKind::SelfLink, $place['table'], [$place['column']], 1, sprintf(
-                        'Deleting %s would delete %s %s, %s. Pick leave there.', $row->path, $record::class, ModelDescriber::keyOf($record), $role,
-                    ));
-                }
-            }
-        }
-
-        return $conflicts;
-    }
-
-    /**
-     * @param  ForeignKey  $link
      */
     private function unknownLink(array $link, int $count, Model $other): Conflict
     {
@@ -297,19 +231,6 @@ final readonly class LinkInspector
             'Rows in %s, soft-deleted ones included, that still point at %s %s through %s: %d. Deleting it %s.',
             $link['table'], $other::class, ModelDescriber::keyOf($other), implode(', ', $link['columns']), $count, $effect,
         ));
-    }
-
-    /**
-     * @param  Place  $place
-     */
-    private function isToOwnTable(array $place, Model $model): bool
-    {
-        return $this->schema->isSameConnection($model, $place['related']) && $this->isOwnTable($place['related']->getTable(), $model);
-    }
-
-    private function isOwnTable(string $table, Model $model): bool
-    {
-        return $this->isSameTable($table, $model->getTable(), $model);
     }
 
     private function isSameTable(string $a, string $b, Model $model): bool

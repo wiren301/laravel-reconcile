@@ -28,6 +28,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Seat;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
+use IonDonos\Reconcile\Tests\Fixtures\Models\VendorNote;
 use IonDonos\Reconcile\Tests\Fixtures\Priority;
 
 /**
@@ -75,6 +76,42 @@ function customerPair(?Closure $configure = null): array
     Customer::$configure = $configure;
 
     return [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+}
+
+/**
+ * Two vendors with a nullable parent_id that has no foreign key.
+ *
+ * @return array{Vendor, Vendor}
+ */
+function vendorFamily(Closure $configure): array
+{
+    Schema::table('vendors', function (Blueprint $table) {
+        $table->unsignedBigInteger('parent_id')->nullable();
+        $table->string('parent_type')->nullable();
+    });
+    Vendor::resolveRelationUsing('children', fn (Vendor $vendor) => $vendor->hasMany(Vendor::class, 'parent_id'));
+    Vendor::resolveRelationUsing('child', fn (Vendor $vendor) => $vendor->hasOne(Vendor::class, 'parent_id'));
+    Vendor::resolveRelationUsing('wards', fn (Vendor $vendor) => $vendor->morphMany(Vendor::class, 'parent'));
+    Vendor::$configure = fn (Reconciliation $r) => $configure($r->retire(Retire::Mark, 'merged_into_id'));
+
+    return [Vendor::create(vendorRow()), Vendor::create(vendorRow())];
+}
+
+/**
+ * Two vendors on a connection whose tables start with px_, and a table that points at them without that prefix.
+ *
+ * @return array{Vendor, Vendor}
+ */
+function prefixedVendors(Closure $configure): array
+{
+    config()->set('database.connections.prefixed', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => 'px_', 'foreign_key_constraints' => true]);
+    $migration = dirname(__DIR__, 2).'/database/migrations/2026_12_14_000000_create_fixture_tables.php';
+    DB::usingConnection('prefixed', fn () => (require $migration)->up());
+    DB::connection('prefixed')->statement('create table vendor_files (id integer primary key, vendor_id integer references px_vendors (id) on delete cascade)');
+    Vendor::$configure = $configure;
+    $vendor = fn (): Vendor => tap((new Vendor)->setConnection('prefixed')->fill(vendorRow()))->save();
+
+    return [$vendor(), $vendor()];
 }
 
 describe('unknown links', function () {
@@ -256,6 +293,60 @@ describe('unknown links', function () {
         $merge = Reconcile::merge($keep, $other);
         expect(conflictsIn($merge->preview()))->toBe(['unknown_link members(referrer_id) 1'])
             ->and(conflictsIn($merge->pick('referrer_id', Choice::Take)->preview()))->toBe([]);
+    });
+});
+
+describe('links from a table that Laravel cannot name', function () {
+    it('stops on rows in a table without the prefix of the connection, also when it has a namesake with it', function () {
+        [$keep, $other] = prefixedVendors(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('files'));
+        DB::connection('prefixed')->insert('insert into vendor_files (vendor_id) values (?), (?)', [$other->id, $keep->id]);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect(conflictsIn($preview))->toBe(['unknown_link "vendor_files"(vendor_id) 1'])
+            ->and($preview->conflicts[0]->detail)->toContain("ignoreLink('\"vendor_files\"', 'vendor_id')");
+    });
+
+    it('checks what a delete does to those rows once the link is ignored by the name it was shown with', function () {
+        [$keep, $other] = prefixedVendors(fn (Reconciliation $r) => $r->retire(Retire::Delete)->ignoreLink('"vendor_files"', 'vendor_id'));
+        $other->files()->create();
+        DB::connection('prefixed')->insert('insert into vendor_files (vendor_id) values (?)', [$other->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([
+            'unknown_link vendor_files(vendor_id) 1',
+            'delete_cascades "vendor_files"(vendor_id) 1',
+        ]);
+    });
+
+    it('does not ignore it by the name of its namesake with the prefix', function () {
+        [$keep, $other] = prefixedVendors(fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id')->ignoreLink('vendor_files', 'vendor_id'));
+        $other->files()->create();
+        expect(notesIn(Reconcile::merge($keep, $other)->preview()))->toContain('"vendor_files".vendor_id')->not->toContain('vendor_files.vendor_id');
+        DB::connection('prefixed')->insert('insert into vendor_files (vendor_id) values (?)', [$other->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['unknown_link "vendor_files"(vendor_id) 1']);
+    });
+
+    it('stops on rows in a table with a dot in its name, until it is ignored by that name', function (array $ignored, array $conflicts) {
+        DB::statement('create table "old.files" (id integer primary key, customer_id integer references customers (id))');
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $ignored === [] ? $r : $r->ignoreLink(...$ignored));
+        DB::insert('insert into "old.files" (customer_id) values (?)', [$other->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe($conflicts);
+    })->with([
+        'not ignored' => [[], ['unknown_link "old.files"(customer_id) 1']],
+        'ignored' => [['"old.files"', 'customer_id'], []],
+        'a table of that name in another schema ignored' => [['old.files', 'customer_id'], ['unknown_link "old.files"(customer_id) 1']],
+    ]);
+
+    it('looks for the link and its rows where they were written', function () {
+        DB::statement('create table "old.files" (id integer primary key, customer_id integer references customers (id))');
+        [$keep, $other] = customerPair();
+        DB::insert('insert into "old.files" (customer_id) values (?)', [$other->id]);
+        DB::connection()->setReadPdo(new PDO('sqlite::memory:'));
+
+        try {
+            $preview = Reconcile::merge($keep, $other)->preview();
+        } finally {
+            DB::connection()->setReadPdo(null);
+        }
+
+        expect(conflictsIn($preview))->toBe(['unknown_link "old.files"(customer_id) 1']);
     });
 });
 
@@ -456,6 +547,88 @@ describe('links to itself', function () {
         [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('friends'));
         Member::create(['name' => 'c'])->friends()->attach($other);
         expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['unknown_link member_links(friend_id) 1']);
+    });
+});
+
+describe('links to itself that have no foreign key', function () {
+    it('stops when a picked field would point at the kept or the retired record', function (string $relation, string $target) {
+        [$keep, $other] = vendorFamily(fn (Reconciliation $r) => $r->relation($relation));
+        $other->update(['parent_id' => ['keep' => $keep->id, 'other' => $other->id][$target]]);
+        $merge = Reconcile::merge($keep, $other);
+        $preview = $merge->preview();
+        // Nothing was picked: filling a blank takes it.
+        expect($preview->fieldChoices['parent_id'])->toBe('take')
+            ->and(conflictsIn($preview))->toBe(['self_link vendors(parent_id) 1'])
+            ->and($preview->conflicts[0]->detail)->toContain('parent_id', Vendor::class." {$keep->id}", ['keep' => 'itself', 'other' => 'retired'][$target])
+            ->and(conflictsIn($merge->pick('parent_id', Choice::Keep)->preview()))->toBe([]);
+    })->with(['has-many' => 'children', 'has-one' => 'child'])->with(['keep', 'other']);
+
+    it('lets the field point at any other record, or at nothing', function () {
+        [$keep, $other] = vendorFamily(fn (Reconciliation $r) => $r->relation('children'));
+        $third = Vendor::create(vendorRow());
+        $other->update(['parent_id' => $third->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+        $keep->update(['parent_id' => $third->id]);
+        $other->update(['parent_id' => null]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->pick('parent_id', Choice::Take)->preview()))->toBe([]);
+    });
+
+    it('reports one column once, whatever names it', function () {
+        [$keep, $other] = vendorFamily(fn (Reconciliation $r) => $r->relation('children')->relation('child'));
+        $other->update(['parent_id' => $keep->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['self_link vendors(parent_id) 1']);
+
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('referrals')->relation('referral'));
+        $other->update(['referrer_id' => $keep->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['self_link members(referrer_id) 1']);
+    });
+
+    it('goes by the type a morph link ends up with', function (?string $keepType, string $otherType, Choice $type, array $conflicts) {
+        [$keep, $other] = vendorFamily(fn (Reconciliation $r) => $r->relation('wards'));
+        $keep->update(['parent_type' => $keepType]);
+        $other->update(['parent_type' => $otherType, 'parent_id' => $keep->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->pick('parent_type', $type)->preview()))->toBe($conflicts);
+    })->with([
+        'its own type, taken' => [null, Vendor::class, Choice::Take, ['self_link vendors(parent_id) 1']],
+        'its own type, kept' => [Vendor::class, Customer::class, Choice::Keep, ['self_link vendors(parent_id) 1']],
+        'another type, taken' => [Vendor::class, Customer::class, Choice::Take, []],
+        'another type, kept' => [Customer::class, Vendor::class, Choice::Keep, []],
+    ]);
+
+    it('is not misled by a relation to another table or database that has a column of that name', function (Closure $related) {
+        [$keep, $other] = vendorFamily(fn (Reconciliation $r) => $r->relation('elsewhere'));
+        Schema::table('vendor_notes', fn (Blueprint $table) => $table->unsignedBigInteger('parent_id')->nullable());
+        config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
+        DB::connection('second')->statement('create table vendors (id integer primary key, parent_id integer)');
+        Vendor::resolveRelationUsing('elsewhere', fn (Vendor $vendor) => new HasMany($related()->newQuery(), $vendor, $related()->getTable().'.parent_id', 'id'));
+        $other->update(['parent_id' => $keep->id]);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect($preview->fieldChoices['parent_id'])->toBe('take')->and(conflictsIn($preview))->toBe([]);
+    })->with([
+        'another table' => [fn () => new VendorNote],
+        'another database' => [fn () => (new Vendor)->setConnection('second')],
+    ]);
+
+    it('does not take the column of a pivot for one of its own with the same name', function () {
+        Schema::table('members', fn (Blueprint $table) => $table->unsignedBigInteger('member_id')->nullable());
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('friends'));
+        $other->update(['member_id' => $keep->id]);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect($preview->fieldChoices['member_id'])->toBe('take')->and(conflictsIn($preview))->toBe([]);
+    });
+
+    it('looks for it where it was written', function () {
+        [$keep, $other] = vendorFamily(fn (Reconciliation $r) => $r->relation('children'));
+        $other->update(['parent_id' => $keep->id]);
+        DB::connection()->setReadPdo(new PDO('sqlite::memory:'));
+
+        try {
+            $preview = Reconcile::merge($keep, $other)->preview();
+        } finally {
+            DB::connection()->setReadPdo(null);
+        }
+
+        expect(conflictsIn($preview))->toBe(['self_link vendors(parent_id) 1']);
     });
 });
 
@@ -767,6 +940,60 @@ describe('unique values of picked fields', function () {
             ->and(conflictsIn($preview))->toBe(['unique_value_cannot_clear vendors(slug) 1'])
             ->and($preview->conflicts[0]->detail)->toContain('slug', Vendor::class." {$other->id}")->not->toContain('acme')
             ->and($preview->uniqueMoves)->toBe([]);
+    });
+});
+
+describe('unique values that other rows point at', function () {
+    it('stops when clearing one would empty or break those links, whatever the foreign key does', function (string $onUpdate) {
+        Schema::drop('member_badges');
+        DB::statement("create table member_badges (id integer primary key, member_code varchar references members (code) on update {$onUpdate})");
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_badges', 'member_code'), other: ['code' => 'NL-7']);
+        Member::create(['name' => 'c', 'code' => 'NL-8']);
+        Badge::query()->insert([['member_code' => 'NL-7'], ['member_code' => 'NL-7'], ['member_code' => 'NL-8']]);
+        $merge = Reconcile::merge($keep, $other);
+        $preview = $merge->preview();
+        expect($preview->uniqueMoves)->toBe(['code' => 'NL-7'])
+            ->and(conflictsIn($preview))->toBe(['unique_value_referenced member_badges(member_code) 2'])
+            ->and($preview->conflicts[0]->detail)->toContain('code', 'member_badges', 'member_code', '2', 'Pick keep')->not->toContain('NL-7')
+            ->and(conflictsIn($merge->pick('code', Choice::Keep)->preview()))->toBe([]);
+    })->with(['cascade', 'set null', 'no action']);
+
+    it('stops next to the conflict for a link that is not ignored', function () {
+        [$keep, $other] = twoMembers(other: ['code' => 'NL-7']);
+        Badge::create(['member_code' => 'NL-7']);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([
+            'unknown_link member_badges(member_code) 1',
+            'unique_value_referenced member_badges(member_code) 1',
+        ]);
+    });
+
+    it('counts the columns of the two records themselves, whatever is picked for them', function (string $holder, Choice $choice) {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('members', 'sponsor_code'), other: ['code' => 'NL-7']);
+        Member::create(['name' => 'c', 'code' => 'NL-8']);
+        ['keep' => $keep, 'other' => $other][$holder]->update(['sponsor_code' => 'NL-7']);
+        ['keep' => $other, 'other' => $keep][$holder]->update(['sponsor_code' => 'NL-8']);
+        $merge = Reconcile::merge($keep, $other)->pick('sponsor_code', $choice);
+        expect(conflictsIn($merge->preview()))->toContain('unique_value_referenced members(sponsor_code) 1')
+            ->and(conflictsIn($merge->pick('code', Choice::Keep)->preview()))->not->toContain('unique_value_referenced members(sponsor_code) 1');
+    })->with(['keep', 'other'])->with(['kept' => Choice::Keep, 'taken' => Choice::Take]);
+
+    it('goes by all columns of a foreign key, and names the field that would be cleared', function () {
+        Schema::table('members', fn (Blueprint $table) => $table->unique(['code', 'name']));
+        DB::statement('create table member_passes (id integer primary key, holder varchar, code varchar, foreign key (holder, code) references members (name, code))');
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_passes', 'holder'), other: ['code' => 'NL-7']);
+        // With a null in it the key points at nothing.
+        DB::table('member_passes')->insert([['holder' => 'b', 'code' => 'NL-7'], ['holder' => null, 'code' => 'NL-7']]);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect(conflictsIn($preview))->toBe(['unique_value_referenced member_passes(holder,code) 1'])
+            ->and($preview->conflicts[0]->detail)->toStartWith('Taking code needs it cleared');
+    });
+
+    it('leaves a picked field alone that nothing has to clear', function () {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_seats', 'member_id'), other: ['region' => 'north', 'code' => 'NL-7']);
+        Seat::create(['member_id' => $other->id, 'region' => 'north']);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        // Its unique index has the primary key in it, so the kept record can't hold the same values.
+        expect($preview->fieldChoices['region'])->toBe('take')->and($preview->uniqueMoves)->toBe(['code' => 'NL-7'])->and(conflictsIn($preview))->toBe([]);
     });
 });
 
