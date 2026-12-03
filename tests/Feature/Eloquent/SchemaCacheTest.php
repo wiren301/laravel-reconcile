@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Database\Query\Processors\SQLiteProcessor;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -94,6 +95,46 @@ it('finds a link that names the table in another case', function () {
 
     expect(linksTo('vendors'))->toContain('vendor_logs(vendor_id) to id, no action');
 });
+
+it('gives the columns of a foreign key as the tables spell them, however the key does', function (string $child, string $sql) {
+    Schema::table('vendors', fn (Blueprint $table) => $table->string('Vat_Number')->nullable()->unique());
+    DB::statement($sql);
+
+    expect(linksTo('vendors'))->toContain($child);
+})->with([
+    'the primary key' => ['vendor_logs(vendor_id) to id, cascade', 'create table vendor_logs (id integer primary key, vendor_id integer references vendors (ID) on delete cascade)'],
+    'another column' => ['vendor_logs(vat) to Vat_Number, no action', 'create table vendor_logs (id integer primary key, vat varchar references vendors (vat_number))'],
+    'several columns' => ['vendor_logs(Mail,Area) to email,region, no action', 'create table vendor_logs (id integer primary key, Mail varchar, Area varchar, foreign key (mail, AREA) references vendors (EMAIL, Region))'],
+    'a table Laravel cannot name' => ['"old.logs"(Vendor_Id) to id, no action', 'create table "old.logs" (id integer primary key, Vendor_Id integer references vendors (Id))'],
+]);
+
+it('matches the columns of the table that holds the key too, for a database that spells those another way', function (string $table) {
+    DB::statement('create table "old.logs" (id integer primary key, Vendor_Id integer references vendors (id))');
+    DB::connection()->setPostProcessor(new class extends SQLiteProcessor
+    {
+        public function processForeignKeys($results): array
+        {
+            return array_map(fn (array $key): array => [...$key, 'columns' => array_map(strtoupper(...), $key['columns'])], parent::processForeignKeys($results));
+        }
+    });
+
+    expect(linksTo('vendors'))->toContain($table);
+})->with(['vendor_files(vendor_id) to id, restrict', '"old.logs"(Vendor_Id) to id, no action']);
+
+it('keeps the exact name on a database where two columns can differ by case alone', function (string $column) {
+    DB::statement("create table vendor_logs (id integer primary key, vendor_id integer references vendors ({$column}))");
+    DB::connection()->setPostProcessor(new class extends SQLiteProcessor
+    {
+        public function processColumns($results, $sql = ''): array
+        {
+            $columns = parent::processColumns($results, $sql);
+
+            return [...$columns, ...array_map(fn (array $column): array => [...$column, 'name' => strtoupper($column['name'])], $columns)];
+        }
+    });
+
+    expect(linksTo('vendors'))->toContain("vendor_logs(vendor_id) to {$column}, no action");
+})->with(['id', 'ID']);
 
 it('tells whether two names are the same table', function () {
     $schema = app(SchemaCache::class);

@@ -365,6 +365,17 @@ describe('what a delete would do', function () {
         ]);
     });
 
+    it('sees the rows behind a foreign key that spells the primary key in another case', function (Closure $configure, array $conflicts) {
+        DB::statement('create table vendor_logs (id integer primary key, vendor_id integer references vendors (ID) on delete cascade)');
+        Vendor::$configure = fn (Reconciliation $r) => $configure($r->retire(Retire::Delete));
+        [$keep, $other] = [Vendor::create(vendorRow()), Vendor::create(vendorRow())];
+        DB::table('vendor_logs')->insert(['vendor_id' => $other->id]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe($conflicts);
+    })->with([
+        'not named' => [fn (Reconciliation $r) => $r, ['unknown_link vendor_logs(vendor_id) 1']],
+        'ignored' => [fn (Reconciliation $r) => $r->ignoreLink('vendor_logs', 'vendor_id'), ['delete_cascades vendor_logs(vendor_id) 1']],
+    ]);
+
     it('is fine with rows that move, and stops on rows left behind by a pick', function () {
         Vendor::$configure = fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('contacts')->relation('files');
         [$keep, $other] = [Vendor::create(vendorRow()), Vendor::create(vendorRow())];
@@ -1007,6 +1018,16 @@ describe('unique values that other rows point at', function () {
         ['no action', ['unique_value_referenced member_badges(member_code) 2']],
         ['cascade', []],
     ]);
+
+    it('sees the rows behind a foreign key that spells the column in another case', function () {
+        DB::statement('create table member_cards (id integer primary key, member_code varchar references members (CODE) on update set null)');
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_cards', 'member_code'), ['code' => 'NL-1'], ['code' => 'NL-7']);
+        DB::table('member_cards')->insert([['member_code' => 'NL-1'], ['member_code' => 'NL-7'], ['member_code' => 'NL-7']]);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->pick('code', Choice::Take)->preview()))->toBe([
+            'unique_value_referenced member_cards(member_code) 2',
+            'unique_value_referenced member_cards(member_code) 1',
+        ]);
+    });
 
     it('stops when rows that follow the kept record would follow it to an empty value', function () {
         Schema::drop('member_badges');

@@ -6,6 +6,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Schema\Builder;
+use Illuminate\Database\Schema\Grammars\Grammar;
 use Illuminate\Support\Arr;
 
 /**
@@ -113,9 +114,11 @@ final class SchemaCache
                 if ($this->isSameLocation($target, [$key['foreign_schema'] ?? $row['schema'] ?? $this->defaultSchema($connection), $key['foreign_table']])) {
                     $found[] = [
                         'table' => $child,
-                        'columns' => $key['columns'],
+                        'columns' => $this->asSpelled($key['columns'], $this->columnNames($connection, $child)),
                         // SQLite names no column when the key was declared without one; it then means the primary key.
-                        'foreign_columns' => $key['foreign_columns'] === [''] ? $this->primaryKey($connection, $table) : $key['foreign_columns'],
+                        'foreign_columns' => $key['foreign_columns'] === ['']
+                            ? $this->primaryKey($connection, $table)
+                            : $this->asSpelled($key['foreign_columns'], $this->columnNames($connection, $table)),
                         'on_update' => $key['on_update'] ?? 'no action',
                         'on_delete' => $key['on_delete'] ?? 'no action',
                     ];
@@ -135,17 +138,63 @@ final class SchemaCache
             return $this->schema($connection)->getForeignKeys($table);
         }
 
-        // What getForeignKeys() does, without the prefix it adds and the dots it splits on.
-        $database = $this->database->connection($connection);
-        $database->getSchemaBuilder();
-        $query = $database->getSchemaGrammar()->compileForeignKeys(...$this->locate($connection, $table));
-        $keys = [];
+        return $this->database->connection($connection)->getPostProcessor()->processForeignKeys(
+            $this->select($connection, $this->grammar($connection)->compileForeignKeys(...$this->locate($connection, $table))),
+        );
+    }
 
-        foreach ($database->cursor($query, [], false) as $key) {
-            $keys[] = Arr::mapWithKeys(get_object_vars($key), fn (mixed $value, int|string $name): array => [(string) $name => $value]);
+    /**
+     * @return list<string>
+     */
+    private function columnNames(string $connection, string $table): array
+    {
+        if (! $this->isQuoted($table)) {
+            return array_column($this->columns($connection, $table), 'name');
         }
 
-        return $database->getPostProcessor()->processForeignKeys($keys);
+        $rows = $this->select($connection, $this->grammar($connection)->compileColumns(...$this->locate($connection, $table)));
+
+        return array_values(array_filter(array_column($rows, 'name'), is_string(...)));
+    }
+
+    /**
+     * SQLite gives the column a foreign key points at the way the key spells it. Everything else goes by the spelling
+     * of the table.
+     *
+     * @param  list<string>  $names
+     * @param  list<string>  $columns  of the table
+     * @return list<string>
+     */
+    private function asSpelled(array $names, array $columns): array
+    {
+        $spelled = array_combine(array_map(strtolower(...), $columns), $columns);
+
+        return array_map(fn (string $name): string => in_array($name, $columns, true) ? $name : $spelled[strtolower($name)] ?? $name, $names);
+    }
+
+    /**
+     * For a table in quotes: the schema builder would add the prefix to its name and split it on the dots.
+     */
+    private function grammar(string $connection): Grammar
+    {
+        $database = $this->database->connection($connection);
+        $database->getSchemaBuilder();
+
+        return $database->getSchemaGrammar();
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function select(string $connection, string $query): array
+    {
+        $rows = [];
+
+        foreach ($this->database->connection($connection)->cursor($query, [], false) as $row) {
+            $rows[] = Arr::mapWithKeys(get_object_vars($row), fn (mixed $value, int|string $name): array => [(string) $name => $value]);
+        }
+
+        return $rows;
     }
 
     private function nameOf(string $connection, ?string $schema, string $table): string
