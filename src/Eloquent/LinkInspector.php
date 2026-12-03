@@ -55,29 +55,43 @@ final readonly class LinkInspector
     }
 
     /**
-     * A value that a merge clears on the other record takes the links of the rows that point at it along, or is refused,
-     * depending on the foreign key. Clearing comes first, so no pick for such a row's own column prevents it.
+     * Rows can point at another column than the primary key. When a merge changes the value there, the foreign key empties
+     * their links, or the database refuses it. That comes before any other write, so no pick for a row's own column
+     * prevents it.
      *
-     * @param  list<string>  $cleared  the fields that are cleared on the other record
+     * @param  list<string>  $taken  the fields that get the other record's value
+     * @param  list<string>  $cleared  the fields that are cleared on the other record first
      * @return list<Conflict>
      */
-    public function clearedValues(Model $other, array $cleared): array
+    public function changedValues(Model $keep, Model $other, array $taken, array $cleared): array
     {
         $conflicts = [];
 
         foreach ($this->schema->referencing($this->schema->connectionName($other), $other->getTable()) as $link) {
-            $fields = implode(', ', array_intersect($link['foreign_columns'], $cleared));
-            $count = $fields === '' ? 0 : (int) $this->pointing($link, $other)?->count();
+            $conflicts[] = $this->changedValue($link, $other, $cleared, 'needs it cleared on');
 
-            if ($count > 0) {
-                $conflicts[] = new Conflict(ConflictKind::UniqueValueReferenced, $link['table'], $link['columns'], $count, sprintf(
-                    'Taking %s needs it cleared on %s %s first, and rows in %s point at it through %s: %d. Pick keep for %s.',
-                    $fields, $other::class, ModelDescriber::keyOf($other), $link['table'], implode(', ', $link['columns']), $count, $fields,
-                ));
-            }
+            // With a cascade, rows follow their record to its new value. Following it to an empty one empties their link.
+            $values = array_map(fn (string $field): mixed => $other->getRawOriginal($field), array_intersect($link['foreign_columns'], $taken));
+            $isFollowed = $link['on_update'] === 'cascade' && ! in_array(null, $values, true);
+            $conflicts[] = $isFollowed ? null : $this->changedValue($link, $keep, $taken, 'replaces it on');
         }
 
-        return $conflicts;
+        return array_values(array_filter($conflicts));
+    }
+
+    /**
+     * @param  ForeignKey  $link
+     * @param  list<string>  $changed
+     */
+    private function changedValue(array $link, Model $record, array $changed, string $effect): ?Conflict
+    {
+        $fields = implode(', ', array_intersect($link['foreign_columns'], $changed));
+        $count = $fields === '' ? 0 : (int) $this->pointing($link, $record)?->count();
+
+        return $count === 0 ? null : new Conflict(ConflictKind::UniqueValueReferenced, $link['table'], $link['columns'], $count, sprintf(
+            'Taking %s %s %s %s, and rows in %s point at the value there through %s: %d. Pick keep for %s.',
+            $fields, $effect, $record::class, ModelDescriber::keyOf($record), $link['table'], implode(', ', $link['columns']), $count, $fields,
+        ));
     }
 
     /**

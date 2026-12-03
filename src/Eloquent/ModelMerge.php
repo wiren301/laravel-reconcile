@@ -198,7 +198,7 @@ final readonly class ModelMerge
             $moving,
             $staying,
             $paired,
-            [...$links['conflicts'], ...$selfLinks, ...$uniques['conflicts'], ...$linkInspector->clearedValues($this->other, array_keys($uniques['moves']))],
+            [...$links['conflicts'], ...$selfLinks, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, array_keys($uniques['moves']))],
             $links['notes'],
             $uniques['moves'],
         );

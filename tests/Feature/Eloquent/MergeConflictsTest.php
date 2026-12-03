@@ -988,6 +988,82 @@ describe('unique values that other rows point at', function () {
             ->and($preview->conflicts[0]->detail)->toStartWith('Taking code needs it cleared');
     });
 
+    it('stops when taking one would empty or break the links to the kept record, unless those rows follow it', function (string $onUpdate, array $conflicts) {
+        Schema::drop('member_badges');
+        DB::statement("create table member_badges (id integer primary key, member_code varchar references members (code) on update {$onUpdate})");
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_badges', 'member_code'), ['code' => 'NL-1'], ['code' => 'NL-7']);
+        Badge::query()->insert([['member_code' => 'NL-1'], ['member_code' => 'NL-1']]);
+        $taken = Reconcile::merge($keep, $other)->pick('code', Choice::Take);
+        $preview = $taken->preview();
+        expect(conflictsIn($preview))->toBe($conflicts)
+            ->and(conflictsIn($taken->pick('code', Choice::Keep)->preview()))->toBe([]);
+        foreach ($preview->conflicts as $conflict) {
+            expect($conflict->detail)->toStartWith('Taking code replaces it on '.Member::class." {$keep->id}")
+                ->toContain('member_badges', 'member_code: 2', 'Pick keep for code')->not->toContain('NL-');
+        }
+    })->with([
+        ['set null', ['unique_value_referenced member_badges(member_code) 2']],
+        ['restrict', ['unique_value_referenced member_badges(member_code) 2']],
+        ['no action', ['unique_value_referenced member_badges(member_code) 2']],
+        ['cascade', []],
+    ]);
+
+    it('stops when rows that follow the kept record would follow it to an empty value', function () {
+        Schema::drop('member_badges');
+        DB::statement('create table member_badges (id integer primary key, member_code varchar references members (code) on update cascade)');
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_badges', 'member_code'), keep: ['code' => 'NL-1']);
+        Badge::create(['member_code' => 'NL-1']);
+        $merge = Reconcile::merge($keep, $other);
+        expect(conflictsIn($merge->preview()))->toBe([])
+            ->and(conflictsIn($merge->pick('code', Choice::Take)->preview()))->toBe(['unique_value_referenced member_badges(member_code) 1']);
+    });
+
+    it('lets rows follow a key over several columns, whatever the other record has in the ones that stay', function () {
+        Schema::table('members', fn (Blueprint $table) => $table->unique(['name', 'code']));
+        DB::statement('create table member_passes (id integer primary key, holder varchar, code varchar, foreign key (holder, code) references members (name, code) on update cascade)');
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_passes', 'holder'), keep: ['code' => 'NL-1']);
+        DB::table('member_passes')->insert(['holder' => 'a', 'code' => 'NL-1']);
+        $merge = Reconcile::merge($keep, $other)->pick('name', Choice::Take);
+        expect(conflictsIn($merge->preview()))->toBe([])
+            ->and(conflictsIn($merge->pick('code', Choice::Take)->preview()))->toBe(['unique_value_referenced member_passes(holder,code) 1']);
+    });
+
+    it('finds no links to a kept record that has the field empty', function () {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_badges', 'member_code'), other: ['code' => 'NL-7']);
+        Badge::create(['member_code' => null]);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect($preview->fieldChoices['code'])->toBe('take')->and(conflictsIn($preview))->toBe([]);
+    });
+
+    it('tells the rows of the two records apart', function () {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_badges', 'member_code'), ['code' => 'NL-1'], ['code' => 'NL-7']);
+        Badge::query()->insert([['member_code' => 'NL-1'], ['member_code' => 'NL-7'], ['member_code' => 'NL-7']]);
+        $preview = Reconcile::merge($keep, $other)->pick('code', Choice::Take)->preview();
+        expect(conflictsIn($preview))->toBe(['unique_value_referenced member_badges(member_code) 2', 'unique_value_referenced member_badges(member_code) 1'])
+            ->and($preview->conflicts[0]->detail)->toStartWith('Taking code needs it cleared on '.Member::class." {$other->id}")
+            ->and($preview->conflicts[1]->detail)->toStartWith('Taking code replaces it on '.Member::class." {$keep->id}");
+    });
+
+    it('stops on a link to the kept record that is only noted, because the other one has no rows there', function () {
+        [$keep, $other] = twoMembers(keep: ['code' => 'NL-1'], other: ['code' => 'NL-7']);
+        Badge::create(['member_code' => 'NL-1']);
+        $preview = Reconcile::merge($keep, $other)->pick('code', Choice::Take)->preview();
+        expect(conflictsIn($preview))->toBe(['unique_value_referenced member_badges(member_code) 1'])
+            ->and(notesIn($preview))->toContain('member_badges.member_code');
+    });
+
+    it('stops when one column of a key over several would change under the rows of the kept record', function () {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('seats'), ['region' => 'south'], ['region' => 'north']);
+        Seat::create(['member_id' => $keep->id, 'region' => null]);
+        $merge = Reconcile::merge($keep, $other)->pick('region', Choice::Take);
+        expect(conflictsIn($merge->preview()))->toBe([]);
+        Seat::create(['member_id' => $keep->id, 'region' => 'south']);
+        $preview = $merge->preview();
+        expect(conflictsIn($preview))->toBe(['unique_value_referenced member_seats(region,member_id) 1'])
+            ->and($preview->conflicts[0]->detail)->toStartWith('Taking region replaces it on')->toEndWith('Pick keep for region.')
+            ->and($preview->uniqueMoves)->toBe([]);
+    });
+
     it('leaves a picked field alone that nothing has to clear', function () {
         [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_seats', 'member_id'), other: ['region' => 'north', 'code' => 'NL-7']);
         Seat::create(['member_id' => $other->id, 'region' => 'north']);

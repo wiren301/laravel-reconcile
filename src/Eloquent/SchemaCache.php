@@ -13,7 +13,7 @@ use Illuminate\Support\Arr;
  * Laravel can't name goes by the name the database has for it, in double quotes: one without the connection's prefix, or
  * with a dot or " as " in its name.
  *
- * @phpstan-type ForeignKey array{table: string, columns: list<string>, foreign_columns: list<string>, on_delete: string}
+ * @phpstan-type ForeignKey array{table: string, columns: list<string>, foreign_columns: list<string>, on_update: string, on_delete: string}
  */
 final class SchemaCache
 {
@@ -116,6 +116,7 @@ final class SchemaCache
                         'columns' => $key['columns'],
                         // SQLite names no column when the key was declared without one; it then means the primary key.
                         'foreign_columns' => $key['foreign_columns'] === [''] ? $this->primaryKey($connection, $table) : $key['foreign_columns'],
+                        'on_update' => $key['on_update'] ?? 'no action',
                         'on_delete' => $key['on_delete'] ?? 'no action',
                     ];
                 }
