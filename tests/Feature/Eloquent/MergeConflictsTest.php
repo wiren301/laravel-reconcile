@@ -1277,18 +1277,65 @@ describe('two relations over one table', function () {
             ->and(conflictsIn($merge->pick('tags[1]', Choice::Leave)->pick('tagLabels[1]', Choice::Leave)->preview()))->toBe(['relations_disagree customer_tag(customer_id) 2']);
     });
 
-    it('stops when a row stays by one of its links and is deleted by the other', function (Choice $billed, array $conflicts) {
+    it('stops when a row is deleted by one of its links and not by the other', function (Choice $address, Choice $billed, array $conflicts) {
         Schema::table('addresses', fn (Blueprint $table) => $table->foreignId('billed_id')->nullable()->constrained('customers'));
         Customer::resolveRelationUsing('billed', fn (Customer $customer) => $customer->hasMany(Address::class, 'billed_id'));
-        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('addresses', pairOn: ['line_1'], shared: Shared::Delete)->relation('billed'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('addresses', pairOn: ['line_1'])->relation('billed', pairOn: ['line_1']));
+        $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x', 'billed_id' => $keep->id]);
+        $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'x', 'billed_id' => $other->id]);
+        $merge = Reconcile::merge($keep, $other)->pick('addresses[Main 1]', $address)->pick('billed[Main 1]', $billed);
+        expect(conflictsIn($merge->preview()))->toBe($conflicts);
+    })->with([
+        'the first deletes' => [Choice::Delete, Choice::Leave, ['relations_disagree addresses(customer_id,billed_id) 1']],
+        'the second deletes' => [Choice::Leave, Choice::Delete, ['relations_disagree addresses(customer_id,billed_id) 1']],
+        'both delete' => [Choice::Delete, Choice::Delete, []],
+        'neither deletes' => [Choice::Leave, Choice::Leave, []],
+    ]);
+
+    it('stops when a row is deleted by one of its links and moves by the other', function (bool $turned) {
+        Schema::table('addresses', fn (Blueprint $table) => $table->foreignId('billed_id')->nullable()->constrained('customers'));
+        Customer::resolveRelationUsing('billed', fn (Customer $customer) => $customer->hasMany(Address::class, 'billed_id'));
+        $relations = ['addresses' => ['line_1'], 'billed' => null];
+        [$keep, $other] = customerPair(function (Reconciliation $r) use ($relations, $turned) {
+            foreach ($turned ? array_reverse($relations) : $relations as $name => $pairOn) {
+                $r->relation($name, $pairOn, Shared::Delete);
+            }
+        });
         $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
         $row = $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'x', 'billed_id' => $other->id]);
-        $merge = Reconcile::merge($keep, $other)->pick("billed[{$row->id}]", $billed);
+        $merge = Reconcile::merge($keep, $other);
+        $columns = $turned ? 'billed_id,customer_id' : 'customer_id,billed_id';
+        expect(conflictsIn($merge->preview()))->toBe(["relations_disagree addresses({$columns}) 1"])
+            ->and($merge->preview()->conflicts[0]->detail)->toContain($turned ? 'billed and addresses' : 'addresses and billed', 'Pick leave where it would be deleted')->not->toContain('the same pick')
+            // It may move by one column and stay by the other.
+            ->and(conflictsIn($merge->pick('addresses[Main 1]', Choice::Leave)->preview()))->toBe([])
+            ->and(conflictsIn($merge->pick("billed[{$row->id}]", Choice::Leave)->preview()))->toBe(["relations_disagree addresses({$columns}) 1"]);
+    })->with(['named first' => [false], 'named last' => [true]]);
+
+    it('stops when the picks differ for a row that one relation reaches by its type and the other without', function () {
+        Customer::resolveRelationUsing('untypedComments', fn (Customer $customer) => $customer->hasMany(Comment::class, 'commentable_id'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('comments')->relation('untypedComments'));
+        $comment = $other->comments()->create(['body' => 'hi']);
+        $preview = Reconcile::merge($keep, $other)->pick("untypedComments[{$comment->id}]", Choice::Leave)->preview();
+        expect(conflictsIn($preview))->toBe(['relations_disagree comments(commentable_id) 1'])->and($preview->conflicts[0]->detail)->toContain('the same pick');
+    });
+
+    it('finds a pivot row that one of its links deletes and the other does not', function (Choice $given, array $conflicts) {
+        Customer::resolveRelationUsing('givenTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class, 'customer_tag', 'giver_id'));
+        Schema::table('customer_tag', fn (Blueprint $table) => $table->foreignId('giver_id')->nullable()->constrained('customers'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('tags', shared: Shared::Delete)->relation('givenTags'));
+        [$shared, $own] = [Tag::create(['name' => 'x']), Tag::create(['name' => 'y'])];
+        DB::table('customer_tag')->insert([
+            ['customer_id' => $keep->id, 'tag_id' => $shared->id, 'giver_id' => null],
+            ['customer_id' => $other->id, 'tag_id' => $shared->id, 'giver_id' => $other->id],
+            ['customer_id' => $other->id, 'tag_id' => $own->id, 'giver_id' => $other->id],
+        ]);
+        $merge = Reconcile::merge($keep, $other)->pick("givenTags[{$shared->id}]", $given);
         expect(conflictsIn($merge->preview()))->toBe($conflicts)
-            ->and(conflictsIn($merge->pick('addresses[Main 1]', Choice::Leave)->preview()))->toBe([]);
+            ->and(conflictsIn($merge->pick("tags[{$shared->id}]", Choice::Leave)->preview()))->toBe([]);
     })->with([
-        'stays' => [Choice::Leave, ['relations_disagree addresses(customer_id,billed_id) 1']],
-        'moves first' => [Choice::Take, []],
+        'moves' => [Choice::Take, ['relations_disagree customer_tag(customer_id,giver_id) 1']],
+        'stays' => [Choice::Leave, ['relations_disagree customer_tag(customer_id,giver_id) 1']],
     ]);
 
     it('does not compare rows of two tables, or two rows of a pivot', function () {

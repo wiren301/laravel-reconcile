@@ -670,6 +670,15 @@ describe('a merge that stops', function () {
         expectNothingWritten(Reconcile::merge($keep, $other), StaleMerge::class);
     })->with(['after it' => [['comments', 'untypedComments']], 'before it' => [['untypedComments', 'comments']]]);
 
+    it('does not delete a row that another relation moves', function () {
+        Schema::table('addresses', fn (Blueprint $table) => $table->foreignId('billed_id')->nullable()->constrained('customers'));
+        Customer::resolveRelationUsing('billed', fn (Customer $customer) => $customer->hasMany(Address::class, 'billed_id'));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('addresses', ['line_1'], Shared::Delete)->relation('billed'));
+        $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+        $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'x', 'billed_id' => $other->id]);
+        expectNothingWritten(Reconcile::merge($keep, $other), MergeBlocked::class, 'addresses and billed');
+    });
+
     it('leaves nothing behind, whichever statement fails', function (bool $rowByRow) {
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: $rowByRow)->relation('tags', shared: Shared::Delete, rowByRow: $rowByRow)
             ->relation('addresses', ['line_1'], Shared::Delete, $rowByRow), other: ['phone' => '06', 'email' => 'a@x.nl']);

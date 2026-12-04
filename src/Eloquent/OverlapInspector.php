@@ -78,28 +78,36 @@ final readonly class OverlapInspector
 
     /**
      * @param  Place  $a
-     * @param  array<array-key, self::*>  $effectsA  by stored key
+     * @param  non-empty-array<array-key, self::*>  $effectsA  by stored key
      * @param  Place  $b
-     * @param  array<array-key, self::*>  $effectsB
+     * @param  non-empty-array<array-key, self::*>  $effectsB
      */
     private function countDisagreeing(array $a, array $effectsA, array $b, array $effectsB, Model $record): int
     {
-        $isSameLink = $this->isSameLink($a, $b, $record);
+        $effects = array_unique([...$effectsA, ...$effectsB]);
 
-        if (! $this->isSameRow($a, $b, $record)) {
-            // The same rows under other keys can't be matched, which only matters when they don't all move.
-            $isAllMoving = array_diff([...$effectsA, ...$effectsB], [self::MOVES]) === [];
+        if (! $this->isSameTable($a, $b, $record) || $effects === [self::MOVES]) {
+            return 0;
+        }
 
-            return $isSameLink && ! $isAllMoving ? count($effectsA) : 0;
+        // The same rows under other keys can't be matched.
+        if ($this->isSameLink($a, $b, $record) && ! $this->isSameRow($a, $b, $record)) {
+            return count($effectsA);
+        }
+
+        // By a column of its own each, a row can move by one and stay by the other, but not be deleted by one of them.
+        $isSameColumn = $a['column'] === $b['column'];
+
+        if (! $isSameColumn && ! in_array(self::DELETED, $effects, true)) {
+            return 0;
         }
 
         $count = 0;
 
-        foreach (array_intersect_key($effectsA, $effectsB) as $key => $effect) {
-            $pair = [$effect, $effectsB[$key]];
+        foreach ($this->sharedKeys($a, $effectsA, $b, $effectsB, $record) as [$keyA, $keyB]) {
+            $pair = [$effectsA[$keyA] ?? null, $effectsB[$keyB] ?? null];
 
-            // By a column of its own each, a row can move by one and stay by the other, or move and then be deleted.
-            if ($pair[0] !== $pair[1] && ($isSameLink || ! in_array(self::MOVES, $pair, true))) {
+            if (! in_array(null, $pair, true) && $pair[0] !== $pair[1] && ($isSameColumn || in_array(self::DELETED, $pair, true))) {
                 $count++;
             }
         }
@@ -108,14 +116,45 @@ final readonly class OverlapInspector
     }
 
     /**
+     * The keys that the rows of both relations have in each.
+     *
+     * @param  Place  $a
+     * @param  array<array-key, self::*>  $effectsA
+     * @param  Place  $b
+     * @param  array<array-key, self::*>  $effectsB
+     * @return list<array{string, string}>
+     */
+    private function sharedKeys(array $a, array $effectsA, array $b, array $effectsB, Model $record): array
+    {
+        if ($this->isSameRow($a, $b, $record)) {
+            return array_map(fn (int|string $key): array => [(string) $key, (string) $key], array_keys(array_intersect_key($effectsA, $effectsB)));
+        }
+
+        $query = $this->schema->rows($this->schema->connectionName($record), $a['table'])->select([$a['rowKey'].' as a', $b['rowKey'].' as b']);
+
+        foreach ([$a, $b] as $place) {
+            $query->where($place['column'], '=', ModelDescriber::keyOf($record));
+
+            if ($place['type'] !== null) {
+                $query->where($place['type'], '=', $place['morphClass']);
+            }
+        }
+
+        return array_map(fn (object $row): array => [RelatedRow::text($row->a ?? null), RelatedRow::text($row->b ?? null)], array_values($query->get()->all()));
+    }
+
+    /**
      * @param  Place  $a
      * @param  Place  $b
      */
     private function conflict(string $relationA, array $a, string $relationB, array $b, int $count, Model $other): Conflict
     {
+        // A relation whose rows don't pair offers no delete, so over two columns the picks can't always be the same.
+        $advice = $a['column'] === $b['column'] ? 'Give a row the same pick in both' : 'Pick leave where it would be deleted';
+
         return new Conflict(ConflictKind::RelationsDisagree, $a['table'], array_values(array_unique([$a['column'], $b['column']])), $count, sprintf(
-            'The relations %s and %s of %s %s hold the same rows in %s, and the picks for them differ: %d. Give a row the same pick in both, or name only one of the two.',
-            $relationA, $relationB, $other::class, ModelDescriber::keyOf($other), $a['table'], $count,
+            'The relations %s and %s of %s %s hold the same rows in %s, and the picks for them differ: %d. %s, or name only one of the two.',
+            $relationA, $relationB, $other::class, ModelDescriber::keyOf($other), $a['table'], $count, $advice,
         ));
     }
 
