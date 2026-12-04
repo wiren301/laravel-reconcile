@@ -15,7 +15,10 @@ final readonly class LinkInspector
 {
     private const NAMED_TYPES = 5;
 
-    public function __construct(private SchemaCache $schema) {}
+    /**
+     * @param  bool  $isLocking  inside a merge, where every row a check goes by has to be locked
+     */
+    public function __construct(private SchemaCache $schema, private bool $isLocking = false) {}
 
     /**
      * @param  list<RelatedRow>  $staying
@@ -34,7 +37,7 @@ final readonly class LinkInspector
             $covering = array_filter($places, fn (array $place): bool => $this->covers($place, $link, $other));
             $isIgnored = $this->isIgnored($link, $settings, $other);
             $uncovered = $isIgnored && ! $isDeleted ? null : $this->uncovered($link, $covering, $keep, $other, $taken);
-            $count = (int) $uncovered?->count();
+            $count = $uncovered === null ? 0 : $this->count($link, $uncovered);
 
             if (! $isIgnored && $uncovered !== null && $count > 0) {
                 $conflicts[] = $this->unknownLink($link, $count, $this->types($uncovered, $covering), $other);
@@ -86,7 +89,8 @@ final readonly class LinkInspector
     private function changedValue(array $link, Model $record, array $changed, string $effect): ?Conflict
     {
         $fields = implode(', ', array_intersect($link['foreign_columns'], $changed));
-        $count = $fields === '' ? 0 : (int) $this->pointing($link, $record)?->count();
+        $rows = $fields === '' ? null : $this->pointing($link, $record);
+        $count = $rows === null ? 0 : $this->count($link, $rows);
 
         return $count === 0 ? null : new Conflict(ConflictKind::UniqueValueReferenced, $link['table'], $link['columns'], $count, sprintf(
             'Taking %s %s %s %s, and rows in %s point at the value there through %s: %d. Pick keep for %s.',
@@ -179,12 +183,22 @@ final readonly class LinkInspector
         $types = [];
 
         foreach (array_unique(array_column($covering, 'type')) as $column) {
-            foreach ((clone $rows)->distinct()->orderBy((string) $column)->limit(self::NAMED_TYPES + 1)->pluck((string) $column) as $type) {
+            $distinct = LockingRead::of(clone $rows, [(string) $column], $this->isLocking)->distinct()->orderBy((string) $column);
+
+            foreach ($distinct->limit(self::NAMED_TYPES + 1)->pluck((string) $column) as $type) {
                 $types[] = $type === null ? 'without a type' : RelatedRow::text($type);
             }
         }
 
         return $types;
+    }
+
+    /**
+     * @param  ForeignKey  $link
+     */
+    private function count(array $link, Builder $rows): int
+    {
+        return LockingRead::of($rows, $link['columns'], $this->isLocking)->count();
     }
 
     /**

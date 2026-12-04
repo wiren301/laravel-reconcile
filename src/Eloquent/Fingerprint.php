@@ -11,7 +11,7 @@ use IonDonos\Reconcile\Core\Snapshot;
  */
 final readonly class Fingerprint
 {
-    public function __construct(private ModelDescriber $describer, private Sameness $sameness) {}
+    public function __construct(private ModelDescriber $describer, private Sameness $sameness, private bool $isLocking = false) {}
 
     public function of(Model $keep, Snapshot $keepSnapshot, Model $other, Snapshot $otherSnapshot): string
     {
@@ -39,7 +39,7 @@ final readonly class Fingerprint
 
         return [
             'key' => $this->bytes(ModelDescriber::keyOf($model)),
-            'values' => array_map($this->bytes(...), $this->describer->rawValues($model)),
+            'values' => array_map($this->bytes(...), $this->describer->rawValues($model, $this->isLocking)),
             'rows' => $rows,
         ];
     }

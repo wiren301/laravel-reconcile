@@ -142,9 +142,9 @@ final readonly class RelationLists
      * @param  array<string, mixed>  $raw
      * @return Snapshot|list<Snapshot>|null
      */
-    public function load(Model $parent, array $raw, Field $field): Snapshot|array|null
+    public function load(Model $parent, array $raw, Field $field, bool $isLocking = false): Snapshot|array|null
     {
-        $rows = $this->rows($parent, $raw, $field, $this->columns($parent, $field));
+        $rows = $this->rows($parent, $raw, $field, $this->columns($parent, $field), $isLocking);
 
         if ($field->type === FieldType::RecordList) {
             return array_column($rows, 'snapshot');
@@ -164,16 +164,16 @@ final readonly class RelationLists
      * @param  array<string, mixed>  $rawB
      * @return array{Snapshot|list<Snapshot>|null, Snapshot|list<Snapshot>|null}
      */
-    public function loadPair(Model $a, array $rawA, Model $b, array $rawB, Field $field): array
+    public function loadPair(Model $a, array $rawA, Model $b, array $rawB, Field $field, bool $isLocking = false): array
     {
         if ($field->type !== FieldType::RecordList) {
-            return [$this->load($a, $rawA, $field), $this->load($b, $rawB, $field)];
+            return [$this->load($a, $rawA, $field, $isLocking), $this->load($b, $rawB, $field, $isLocking)];
         }
 
-        $left = $this->rows($a, $rawA, $field, $this->item($a, $field)->key);
-        $right = $this->rows($b, $rawB, $field, $this->item($b, $field)->key);
+        $left = $this->rows($a, $rawA, $field, $this->item($a, $field)->key, $isLocking);
+        $right = $this->rows($b, $rawB, $field, $this->item($b, $field)->key, $isLocking);
 
-        return [$this->complete($a, $rawA, $field, $left, $right), $this->complete($b, $rawB, $field, $right, $left)];
+        return [$this->complete($a, $rawA, $field, $left, $right, $isLocking), $this->complete($b, $rawB, $field, $right, $left, $isLocking)];
     }
 
     /**
@@ -182,14 +182,14 @@ final readonly class RelationLists
      * @param  list<Row>  $others
      * @return list<Snapshot>
      */
-    private function complete(Model $parent, array $raw, Field $field, array $rows, array $others): array
+    private function complete(Model $parent, array $raw, Field $field, array $rows, array $others, bool $isLocking): array
     {
         $paired = array_flip(array_intersect(array_column($rows, 'key'), array_column($others, 'key')));
         $identities = array_column(array_filter($rows, fn (array $row): bool => isset($paired[$row['key']])), 'identity');
         $complete = [];
 
         foreach (array_chunk($identities, self::BATCH) as $batch) {
-            foreach ($this->rows($parent, $raw, $field, $this->columns($parent, $field), $batch) as $row) {
+            foreach ($this->rows($parent, $raw, $field, $this->columns($parent, $field), $isLocking, $batch) as $row) {
                 $complete[$row['key']] = $row['snapshot'];
             }
         }
@@ -214,7 +214,7 @@ final readonly class RelationLists
      * @param  list<mixed>|null  $identities
      * @return list<Row>
      */
-    private function rows(Model $parent, array $raw, Field $field, array $columns, ?array $identities = null): array
+    private function rows(Model $parent, array $raw, Field $field, array $columns, bool $isLocking, ?array $identities = null): array
     {
         $relation = self::resolve($parent, $field->name, $raw);
         $pivot = $relation instanceof BelongsToMany;
@@ -236,6 +236,10 @@ final readonly class RelationLists
 
         foreach ($item->key as $column) {
             $query->orderBy($column);
+        }
+
+        if ($isLocking) {
+            $query->lockForUpdate();
         }
 
         $rows = [];

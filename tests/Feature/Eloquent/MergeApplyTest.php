@@ -84,6 +84,43 @@ function twoVendors(array $keep, array $other, ?Closure $configure = null): arra
 }
 
 /**
+ * Shows a lock in the queries. SQLite has none and leaves it out.
+ */
+function showLocks(): void
+{
+    DB::connection()->setQueryGrammar(new class(DB::connection()) extends SQLiteGrammar
+    {
+        protected function compileLock(Builder $query, $value): string
+        {
+            return $value === true ? '/* for update */' : '';
+        }
+    });
+}
+
+/**
+ * The queries of the merge itself, in its transaction.
+ *
+ * @return list<string>
+ */
+function queriesInside(ModelMerge $merge): array
+{
+    $inside = [];
+    DB::listen(function (QueryExecuted $query) use (&$inside) {
+        if ($query->connection->transactionLevel() > 0) {
+            $inside[] = $query->sql;
+        }
+    });
+
+    try {
+        $merge->apply();
+    } catch (MergeBlocked) {
+        // It read what it needed to see that.
+    }
+
+    return $inside;
+}
+
+/**
  * @param  class-string<Throwable>  $exception
  */
 function expectNothingWritten(ModelMerge $merge, string $exception, string ...$message): void
@@ -766,6 +803,50 @@ describe('a merge that stops', function () {
 });
 
 describe('related rows that change between the check and the move', function () {
+    it('notices a new row', function (string $relation, ?array $pairOn, string $first, Closure $add, bool $isShared, ?Choice $pick, Shared $shared, bool $rowByRow) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($relation, $pairOn, $shared, $rowByRow), other: ['phone' => '06']);
+        foreach ([81, 82, 83] as $id) {
+            Tag::create(['id' => $id, 'name' => 'x']);
+            Label::create(['id' => $id, 'name' => 'x']);
+        }
+        $add($other->id, 81);
+        $add($other->id, 82);
+        $isShared ? $add($keep->id, 81) : null;
+        $merge = Reconcile::merge($keep, $other);
+        // The kept record is saved after the check and before any row moves.
+        Customer::updated(fn () => $add($other->id, 83));
+        expectNothingWritten($pick === null ? $merge : $merge->pick($first, $pick), StaleMerge::class, Customer::class." {$keep->id}");
+    })->with([
+        'child rows' => ['comments', ['body'], 'comments[x81]', fn (int $customer, int $n) => DB::table('comments')->insert(['commentable_type' => Customer::class, 'commentable_id' => $customer, 'body' => "x{$n}"])],
+        'pivot rows' => ['tags', null, 'tags[81]', fn (int $customer, int $n) => DB::table('customer_tag')->insert(['customer_id' => $customer, 'tag_id' => $n])],
+        'morph pivot rows' => ['labels', null, 'labels[81]', fn (int $customer, int $n) => DB::table('labelables')->insert(['labelable_type' => Customer::class, 'labelable_id' => $customer, 'label_id' => $n])],
+    ])->with([
+        'that all move' => [false, null, Shared::Leave],
+        'one of which stays' => [false, Choice::Leave, Shared::Leave],
+        'one of which is shared and stays' => [true, null, Shared::Leave],
+        'one of which is shared and deleted' => [true, null, Shared::Delete],
+    ])->with(['in bulk' => [false], 'row by row' => [true]]);
+
+    it('notices a new row when none moves, or when a later relation adds it', function (Closure $configure, ?string $leave, Closure $late) {
+        [$keep, $other] = storedCustomers($configure, other: ['phone' => '06']);
+        DB::table('orders')->insert(['id' => 71, 'customer_id' => $other->id, 'status' => 'a']);
+        $other->comments()->create(['body' => 'x']);
+        $merge = Reconcile::merge($keep, $other);
+        $late(fn () => DB::table('orders')->insert(['customer_id' => $other->id, 'status' => 'new']));
+        expectNothingWritten($leave === null ? $merge : $merge->pick($leave, Choice::Leave), StaleMerge::class);
+    })->with([
+        'none moves' => [fn (Reconciliation $r) => $r->relation('orders'), 'orders[71]', fn (Closure $add) => Customer::updated($add)],
+        'a later relation adds it' => [fn (Reconciliation $r) => $r->relation('orders', rowByRow: true)->relation('comments', rowByRow: true), null, fn (Closure $add) => Comment::saved($add)],
+    ]);
+
+    it('counts a paired row that is only soft-deleted as expected', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', ['status'], Shared::Delete));
+        $keep->orders()->createMany([['status' => 'open'], ['status' => 'paid']]);
+        $other->orders()->createMany([['status' => 'open'], ['status' => 'paid', 'deleted_at' => '2026-01-01 00:00:00']]);
+        Reconcile::merge($keep, $other)->apply();
+        expect(Order::withTrashed()->where('customer_id', $other->id)->count())->toBe(2)->and($other->fresh()->trashed())->toBeTrue();
+    });
+
     it('stops and rolls back', function (Closure $configure, Closure $give, Closure $meanwhile, ?string $leave) {
         [$keep, $other] = storedCustomers($configure, other: ['phone' => '06']);
         $give($keep, $other);
@@ -833,37 +914,83 @@ describe('related rows that change between the check and the move', function () 
 
 describe('the transaction', function () {
     it('locks both records with one query, in the order of their keys', function (bool $turned) {
-        DB::connection()->setQueryGrammar(new class(DB::connection()) extends SQLiteGrammar
-        {
-            protected function compileLock(Builder $query, $value): string
-            {
-                return $value === true ? '/* for update */' : '';
-            }
-        });
+        showLocks();
         [$keep, $other] = $turned ? array_reverse(storedCustomers()) : storedCustomers();
-        $merge = Reconcile::merge($keep, $other);
-        $inside = [];
-        DB::listen(function (QueryExecuted $query) use (&$inside) {
-            if ($query->connection->transactionLevel() > 0) {
-                $inside[] = $query->sql;
-            }
-        });
-        $merge->apply();
-        expect($inside[0])->toBe('select * from "customers" where "id" in (?, ?) order by "id" asc /* for update */');
+        expect(queriesInside(Reconcile::merge($keep, $other))[0])->toBe('select * from "customers" where "id" in (?, ?) order by "id" asc /* for update */');
     })->with(['one way' => [false], 'the other way' => [true]]);
+
+    it('locks every row it decides on', function (Closure $make, array $reads) {
+        showLocks();
+        $selects = array_values(preg_grep('/^select/', queriesInside($make())));
+        expect(count($selects))->toBeGreaterThan(3)->and(array_values(preg_grep('#/\* for update \*/#', $selects, PREG_GREP_INVERT)))->toBe([]);
+
+        // So that a case can't pass because it doesn't get to the read it is about.
+        foreach ($reads as $read) {
+            expect(preg_grep($read, $selects))->not->toBe([], $read);
+        }
+    })->with([
+        'every kind of relation' => [function () {
+            [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->ignoreLink('invoices', 'customer_id')
+                ->relation('orders', rowByRow: true)->relation('tags', shared: Shared::Delete)->relation('addresses', ['line_1'], Shared::Delete)
+                ->relation('profile')->relation('comments')->relation('avatar')->relation('labels', rowByRow: true), other: ['phone' => '06', 'email' => 'a@x.nl']);
+            [$tag, $label] = [Tag::create(['name' => 'x']), Label::create(['name' => 'x'])];
+            foreach ([$keep, $other] as $customer) {
+                $customer->tags()->attach($tag);
+                $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+                $customer->comments()->create(['body' => 'x']);
+            }
+            $other->orders()->create(['status' => 'open']);
+            $other->labels()->attach($label);
+
+            return Reconcile::merge($keep, $other);
+        }, ['/"invoices"/', '/from "orders"/', '/"customer_tag"/', '/as "moving"/', '/"labelables"/', '/"customers" where .*"email" = /']],
+        'a value that another record holds' => [function () {
+            Vendor::resolveRelationUsing('merged', fn (Vendor $vendor) => $vendor->hasMany(Vendor::class, 'merged_into_id'));
+            [$keep, $other] = twoVendors(['region' => 'south'], ['email' => 'a@x.nl', 'merged_into_id' => 77], fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('merged'));
+            Vendor::create(vendorRow(email: 'a@x.nl', region: 'south'));
+
+            return Reconcile::merge($keep, $other);
+        }, ['/count.*"email" = .*"region" = /', '/^select "id" from .*"email" = .*limit 1/', '/exists.*"merged_into_id" = /']],
+        'a link to itself, and a value that rows point at' => [function () {
+            [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_badges', 'member_code'), ['code' => 'a'], ['code' => 'b']);
+            $other->update(['referrer_id' => Member::create(['name' => 'c'])->id]);
+
+            return Reconcile::merge($keep, $other)->pick('code', Choice::Take);
+        }, ['/"member_badges"/', '/"members" where "id" in .*"id" = .*limit 1/']],
+        'a type without a relation' => [
+            fn () => Reconcile::merge(...twoTopics(fn (Reconciliation $r) => $r->relation('posts'))),
+            ['/count.*"topicable_type" != /', '/distinct "topicable_type"/'],
+        ],
+        'a pivot row that two relations hold' => [function () {
+            Schema::table('customer_tag', fn (Blueprint $table) => $table->foreignId('giver_id')->nullable()->constrained('customers'));
+            Customer::resolveRelationUsing('givenTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class, 'customer_tag', 'giver_id'));
+            [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('tags', shared: Shared::Delete)->relation('givenTags'));
+            $tag = Tag::create(['name' => 'x']);
+            $keep->tags()->attach($tag);
+            $other->tags()->attach($tag, ['giver_id' => $other->id]);
+
+            return Reconcile::merge($keep, $other);
+        }, ['/"customer_id" = .*"giver_id" = /']],
+    ]);
+
+    it('locks nothing for a preview or a diff', function () {
+        showLocks();
+        [$keep, $other] = storedCustomers(other: ['email' => 'a@x.nl']);
+        $other->orders()->create(['status' => 'open']);
+        DB::enableQueryLog();
+        $merge = Reconcile::merge($keep, $other);
+        $merge->preview();
+        Reconcile::diff($keep, $other);
+        $queries = array_column(DB::getQueryLog(), 'query');
+        expect(count($queries))->toBeGreaterThan(10)->and(preg_grep('/for update/', $queries))->toBe([]);
+    });
 
     it('reads nothing about the schema while the records are locked', function (Closure $make) {
         [$keep, $other] = $make();
         $data = Reconcile::merge($keep, $other)->toArray();
         $merge = ModelMerge::fromArray($data);
         app()->forgetScopedInstances();
-        $inside = [];
-        DB::listen(function (QueryExecuted $query) use (&$inside) {
-            if ($query->connection->transactionLevel() > 0) {
-                $inside[] = $query->sql;
-            }
-        });
-        $merge->apply();
+        $inside = queriesInside($merge);
         expect(count($inside))->toBeGreaterThan(3)->and(preg_grep('/pragma|sqlite_(master|schema)/i', $inside))->toBe([]);
     })->with([
         'every kind of relation' => [function () {

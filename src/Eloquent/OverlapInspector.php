@@ -18,7 +18,10 @@ final readonly class OverlapInspector
 
     private const DELETED = 'deleted';
 
-    public function __construct(private SchemaCache $schema) {}
+    /**
+     * @param  bool  $isLocking  inside a merge, where every row a check goes by has to be locked
+     */
+    public function __construct(private SchemaCache $schema, private bool $isLocking = false) {}
 
     /**
      * @param  list<RelatedRow>  $moving
@@ -140,7 +143,7 @@ final readonly class OverlapInspector
             }
         }
 
-        return array_map(fn (object $row): array => [RelatedRow::text($row->a ?? null), RelatedRow::text($row->b ?? null)], array_values($query->get()->all()));
+        return array_map(fn (object $row): array => [RelatedRow::text($row->a ?? null), RelatedRow::text($row->b ?? null)], array_values(($this->isLocking ? $query->lockForUpdate() : $query)->get()->all()));
     }
 
     /**

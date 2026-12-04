@@ -17,7 +17,10 @@ final readonly class SelfLinkInspector
 
     private const RETIRED = 'the record being retired';
 
-    public function __construct(private SchemaCache $schema) {}
+    /**
+     * @param  bool  $isLocking  inside a merge, where every row a check goes by has to be locked
+     */
+    public function __construct(private SchemaCache $schema, private bool $isLocking = false) {}
 
     /**
      * @param  list<RelatedRow>  $moving
@@ -88,7 +91,7 @@ final readonly class SelfLinkInspector
             $query->where($link['foreign_columns'][$position], '=', StoredValue::exact($value));
         }
 
-        $target = $query->value($keep->getKeyName());
+        $target = ($this->isLocking ? $query->lockForUpdate() : $query)->value($keep->getKeyName());
 
         return match ($target) {
             null => null,
@@ -119,10 +122,11 @@ final readonly class SelfLinkInspector
 
     private function holds(Model $record, string $column, int|string|null $value): bool
     {
-        return $record->newModelQuery()->toBase()->useWritePdo()
+        $query = $record->newModelQuery()->toBase()->useWritePdo()
             ->where($record->getKeyName(), '=', ModelDescriber::keyOf($record))
-            ->where($column, '=', $value)
-            ->exists();
+            ->where($column, '=', $value);
+
+        return LockingRead::of($query, [$record->getKeyName()], $this->isLocking)->exists();
     }
 
     /**

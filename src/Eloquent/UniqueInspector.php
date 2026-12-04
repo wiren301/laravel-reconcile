@@ -16,7 +16,10 @@ final readonly class UniqueInspector
 {
     private const NAMED_ROWS = 5;
 
-    public function __construct(private SchemaCache $schema) {}
+    /**
+     * @param  bool  $isLocking  inside a merge, where every row a check goes by has to be locked
+     */
+    public function __construct(private SchemaCache $schema, private bool $isLocking = false) {}
 
     /**
      * @param  list<RelatedRow>  $moving
@@ -140,7 +143,10 @@ final readonly class UniqueInspector
             $query->where('moving.'.$place['type'], '=', $place['morphClass']);
         }
 
-        return array_map(RelatedRow::text(...), array_values($query->distinct()->pluck('moving.'.$place['rowKey'])->all()));
+        // A row can come back twice with a lock, which can't go together with distinct. The caller goes by key.
+        $query = $this->isLocking ? $query->lockForUpdate() : $query->distinct();
+
+        return array_map(RelatedRow::text(...), array_values($query->pluck('moving.'.$place['rowKey'])->all()));
     }
 
     /**
@@ -184,7 +190,7 @@ final readonly class UniqueInspector
                 continue;
             }
 
-            $elsewhere = (clone $holders)->where($keep->getKeyName(), '!=', ModelDescriber::keyOf($other));
+            $elsewhere = LockingRead::of((clone $holders)->where($keep->getKeyName(), '!=', ModelDescriber::keyOf($other)), [$keep->getKeyName()], $this->isLocking);
             $count = $elsewhere->count();
             $clearable = array_values(array_intersect($picked, $nullable));
 
@@ -193,7 +199,7 @@ final readonly class UniqueInspector
                     'Taking %s would give %s %s the same values as %s %s in the unique index %s on %s.',
                     implode(', ', $picked), $keep::class, ModelDescriber::keyOf($keep), $keep::class, RelatedRow::text($elsewhere->value($keep->getKeyName())), $index['name'], implode(', ', $index['columns']),
                 ));
-            } elseif ($holders->exists()) {
+            } elseif (LockingRead::of($holders, [$keep->getKeyName()], $this->isLocking)->exists()) {
                 if ($clearable === []) {
                     $conflicts[] = new Conflict(ConflictKind::UniqueValueCannotClear, $keep->getTable(), $index['columns'], 1, sprintf(
                         'Taking %s needs it cleared on %s %s first, because of the unique index %s on %s, and it can\'t be empty there.',

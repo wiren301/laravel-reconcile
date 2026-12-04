@@ -50,7 +50,6 @@ final readonly class RelatedRowWriter
     public function move(array $keys, bool $isAll, bool $rowByRow): void
     {
         if ($isAll && ! $rowByRow) {
-            // Also without rows in the plan: one that was added after the check is noticed here.
             $this->expect(count($keys), $this->update());
 
             return;
@@ -59,10 +58,18 @@ final readonly class RelatedRowWriter
         foreach (array_chunk($keys, self::BATCH) as $batch) {
             $rowByRow ? $this->saveEach($batch) : $this->expect(count($batch), $this->update($batch));
         }
+    }
 
-        if ($isAll) {
-            $this->expect(0, $this->table($this->otherKey)->count());
-        }
+    /**
+     * Stops when the other record still has a row that isn't one of these: it was added after the check.
+     *
+     * @param  list<string>  $keys
+     */
+    public function expectNoOther(array $keys): void
+    {
+        $left = $this->table($this->otherKey)->lockForUpdate()->pluck($this->place['rowKey'])->all();
+
+        $this->expect(0, count(array_diff(array_map(RelatedRow::text(...), $left), $keys)));
     }
 
     /**
@@ -114,7 +121,7 @@ final readonly class RelatedRowWriter
         // A row whose link is its primary key goes by the kept record's key now.
         $moved = $this->place['rowKey'] === $this->place['column'] ? [$this->keepKey] : $keys;
 
-        if ($this->table($this->keepKey, $moved)->count() !== count($keys)) {
+        if (LockingRead::of($this->table($this->keepKey, $moved), [$this->place['rowKey']], true)->count() !== count($keys)) {
             throw CannotMerge::notMoved($this->other::class, $this->keepKey, $this->otherKey, $this->name);
         }
     }

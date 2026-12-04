@@ -167,6 +167,11 @@ final readonly class ModelMergeWriter
             $writer->delete($keys);
             $deleted[$name] = $keys;
         }
+
+        foreach ($writers as $name => $writer) {
+            // A deleted row is still there when its model soft-deletes.
+            $writer->expectNoOther([...array_column($work->staying[$name], 'key'), ...$work->deleting[$name]]);
+        }
     }
 
     /**

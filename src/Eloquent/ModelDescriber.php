@@ -81,19 +81,22 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         return new Snapshot($this->shape($subject::class), $values, $subject);
     }
 
-    public function snapshotPair(object $a, object $b): array
+    /**
+     * @param  bool  $isLocking  inside a merge, where every row that is read has to be locked
+     */
+    public function snapshotPair(object $a, object $b, bool $isLocking = false): array
     {
         if (! $a instanceof Model || ! $b instanceof Model) {
             throw CannotDescribe::noDescriber($a instanceof Model ? $b::class : $a::class);
         }
 
-        $rawA = $this->rawValues($a);
-        $rawB = $this->rawValues($b);
+        $rawA = $this->rawValues($a, $isLocking);
+        $rawB = $this->rawValues($b, $isLocking);
         $left = $this->castValues($a, $rawA);
         $right = $this->castValues($b, $rawB);
 
         foreach ($this->relationFields($a) as $field) {
-            [$left[$field->name], $right[$field->name]] = $this->lists->loadPair($a, $rawA, $b, $rawB, $field);
+            [$left[$field->name], $right[$field->name]] = $this->lists->loadPair($a, $rawA, $b, $rawB, $field, $isLocking);
         }
 
         return [new Snapshot($this->shape($a::class), $left, $a), new Snapshot($this->shape($b::class), $right, $b)];
@@ -104,14 +107,14 @@ final class ModelDescriber implements Describer, SnapshotsPairs
      *
      * @return array<string, mixed>
      */
-    public function rawValues(Model $model): array
+    public function rawValues(Model $model, bool $isLocking = false): array
     {
         $columns = array_map(fn (Field $field): string => $field->name, $this->columnFields($model));
         $loaded = $model->getAttributes();
         $missing = array_values(array_diff($columns, array_keys($loaded)));
 
         if ($model->exists && $missing !== []) {
-            $loaded += $this->storedValues($model, $missing);
+            $loaded += $this->storedValues($model, $missing, $isLocking);
         }
 
         $values = [];
@@ -161,7 +164,7 @@ final class ModelDescriber implements Describer, SnapshotsPairs
      * @param  non-empty-list<string>  $columns
      * @return array<string, mixed>
      */
-    private function storedValues(Model $model, array $columns): array
+    private function storedValues(Model $model, array $columns, bool $isLocking): array
     {
         $keyName = $model->getKeyName();
         $key = self::keyOf($model);
@@ -170,7 +173,8 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             throw CannotDescribe::field($model::class, $columns[0], sprintf('the record was loaded without it and without its %s', $keyName));
         }
 
-        $row = $model->newModelQuery()->toBase()->useWritePdo()->where($keyName, '=', $key)->first($columns)
+        $query = $model->newModelQuery()->toBase()->useWritePdo()->where($keyName, '=', $key);
+        $row = ($isLocking ? $query->lockForUpdate() : $query)->first($columns)
             ?? throw CannotDescribe::field($model::class, $columns[0], 'it was not loaded and the record is no longer in the database');
 
         $values = [];

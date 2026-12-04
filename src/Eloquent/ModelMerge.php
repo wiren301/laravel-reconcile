@@ -26,6 +26,7 @@ final readonly class ModelMerge
      * @param  list<RelatedRow>  $rows  every row of the other record in a named relation
      * @param  array<string, Choice>  $pairedChoices  the path of each paired row to Leave or Delete
      * @param  array<string, string>  $keepOnly  the paths that allow no other choice than Keep, and why
+     * @param  bool  $isLocking  whether it is made inside apply(), where the checks lock what they read
      */
     private function __construct(
         private Model $keep,
@@ -36,6 +37,7 @@ final readonly class ModelMerge
         private array $pairedChoices,
         private array $keepOnly,
         private string $fingerprint,
+        private bool $isLocking,
     ) {
         foreach ($keepOnly as $path => $reason) {
             if ($plan->choice($path) !== Choice::Keep) {
@@ -183,11 +185,12 @@ final readonly class ModelMerge
 
         $taken = array_keys($fieldChoices, Choice::Take->value, true);
         $container = Container::getInstance();
-        $linkInspector = $container->make(LinkInspector::class);
+        $locking = ['isLocking' => $this->isLocking];
+        $linkInspector = $container->make(LinkInspector::class, $locking);
         $links = $linkInspector->inspect($this->keep, $this->other, $this->settings, $stayingRows, $deletingRows, $taken);
-        $selfLinks = $container->make(SelfLinkInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken);
-        $overlaps = $container->make(OverlapInspector::class)->inspect($this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
-        $uniques = $container->make(UniqueInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
+        $selfLinks = $container->make(SelfLinkInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken);
+        $overlaps = $container->make(OverlapInspector::class, $locking)->inspect($this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
+        $uniques = $container->make(UniqueInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
         return new MergePreview(
             $fields,
@@ -247,6 +250,7 @@ final readonly class ModelMerge
             $container->make(Sameness::class),
             $container->make(PickPolicy::class),
             $this->fingerprint,
+            isLocking: true,
         )->withPicks($this->picks());
         [$movingRows, $stayingRows, $deletingRows] = $now->sortedRows();
         $moving = $staying = $deleting = array_fill_keys(array_keys($now->settings->relations()), []);
@@ -286,13 +290,13 @@ final readonly class ModelMerge
         return [$moving, $staying, $deleting];
     }
 
-    private static function between(Model $keep, Model $other, ModelDescriber $describer, Sameness $sameness, PickPolicy $policy, ?string $expected = null): self
+    private static function between(Model $keep, Model $other, ModelDescriber $describer, Sameness $sameness, PickPolicy $policy, ?string $expected = null, bool $isLocking = false): self
     {
         $settings = $describer->settings($keep);
         self::guard($keep, $other, $settings);
 
-        [$left, $right] = $describer->snapshotPair($keep, $other);
-        $fingerprint = (new Fingerprint($describer, $sameness))->of($keep, $left, $other, $right);
+        [$left, $right] = $describer->snapshotPair($keep, $other, $isLocking);
+        $fingerprint = (new Fingerprint($describer, $sameness, $isLocking))->of($keep, $left, $other, $right);
 
         // Before the diff: what changed can be the very thing the diff stops on, such as a second row with the same key.
         if ($expected !== null && $expected !== $fingerprint) {
@@ -321,6 +325,7 @@ final readonly class ModelMerge
             $pairedChoices,
             self::keepOnly($changes),
             $fingerprint,
+            $isLocking,
         );
     }
 
@@ -415,6 +420,6 @@ final readonly class ModelMerge
      */
     private function with(MergePlan $plan, array $pairedChoices): self
     {
-        return new self($this->keep, $this->other, $this->settings, $plan, $this->rows, $pairedChoices, $this->keepOnly, $this->fingerprint);
+        return new self($this->keep, $this->other, $this->settings, $plan, $this->rows, $pairedChoices, $this->keepOnly, $this->fingerprint, $this->isLocking);
     }
 }
