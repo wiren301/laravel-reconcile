@@ -1,0 +1,970 @@
+<?php
+
+use Illuminate\Database\Connection;
+use Illuminate\Database\Eloquent\Casts\Attribute;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphPivot;
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\SQLiteGrammar;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Schema;
+use IonDonos\Reconcile\Core\ChangeSet;
+use IonDonos\Reconcile\Core\Choice;
+use IonDonos\Reconcile\Eloquent\ModelMerge;
+use IonDonos\Reconcile\Eloquent\Reconciliation;
+use IonDonos\Reconcile\Eloquent\RecordsMerged;
+use IonDonos\Reconcile\Eloquent\Retire;
+use IonDonos\Reconcile\Eloquent\Shared;
+use IonDonos\Reconcile\Exceptions\CannotMerge;
+use IonDonos\Reconcile\Exceptions\MergeBlocked;
+use IonDonos\Reconcile\Exceptions\StaleMerge;
+use IonDonos\Reconcile\Facades\Reconcile;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Account;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Address;
+use IonDonos\Reconcile\Tests\Fixtures\Models\CastTag;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Comment;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Game;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Invoice;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Label;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Profile;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
+use IonDonos\Reconcile\Tests\Fixtures\Models\TimedCustomer;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
+
+beforeEach(fn () => Customer::$configure = fn (Reconciliation $r) => $r->relation('orders')->relation('tags')
+    ->relation('addresses', pairOn: ['line_1'])->relation('profile')->relation('comments')->relation('avatar')->relation('labels'));
+
+/**
+ * Every row of every table, to see that a merge that stopped changed nothing.
+ *
+ * @return array<string, list<array<string, mixed>>>
+ */
+function everyRow(?string $connection = null): array
+{
+    $tables = array_column(Schema::connection($connection)->getTables(), 'name');
+
+    return array_combine($tables, array_map(
+        fn (string $table): array => array_map(fn (stdClass $row): array => (array) $row, DB::connection($connection)->select("select * from \"{$table}\"")),
+        $tables,
+    ));
+}
+
+/**
+ * @param  array<string, mixed>  $keep
+ * @param  array<string, mixed>  $other
+ * @return array{Customer, Customer}
+ */
+function storedCustomers(?Closure $configure = null, array $keep = [], array $other = []): array
+{
+    Customer::$configure = $configure ?? Customer::$configure;
+
+    return [Customer::create(['name' => 'a', ...$keep])->fresh(), Customer::create(['name' => 'b', ...$other])->fresh()];
+}
+
+/**
+ * @param  array<string, mixed>  $keep
+ * @param  array<string, mixed>  $other
+ * @return array{Vendor, Vendor}
+ */
+function twoVendors(array $keep, array $other, ?Closure $configure = null): array
+{
+    Vendor::$configure = $configure ?? fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id');
+
+    return [Vendor::create([...vendorRow(), ...$keep]), Vendor::create([...vendorRow(), ...$other])];
+}
+
+/**
+ * @param  class-string<Throwable>  $exception
+ */
+function expectNothingWritten(ModelMerge $merge, string $exception, string ...$message): void
+{
+    $before = everyRow();
+    Event::listen(RecordsMerged::class, fn () => throw new LogicException('RecordsMerged fired'));
+
+    $thrown = null;
+
+    try {
+        $merge->apply();
+    } catch (Throwable $e) {
+        $thrown = $e;
+    }
+
+    expect($thrown)->toBeInstanceOf($exception)->and((string) $thrown?->getMessage())->toContain(...$message === [] ? [''] : $message)
+        ->and(everyRow())->toBe($before)->and(DB::transactionLevel())->toBe(0);
+}
+
+it('moves each kind of relation to the kept record', function (Closure $give, Closure $holder) {
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    $give($other);
+    Reconcile::merge($keep, $other)->apply();
+    expect($holder($keep))->toBe(1)->and($holder($other))->toBe(0);
+})->with([
+    'has-many' => [fn ($c) => $c->orders()->create(['status' => 'open']), fn ($c) => $c->orders()->count()],
+    'has-one' => [fn ($c) => $c->profile()->create(['bio' => 'x']), fn ($c) => $c->profile()->count()],
+    'morph-many' => [fn ($c) => $c->comments()->create(['body' => 'hi']), fn ($c) => $c->comments()->count()],
+    'morph-one' => [fn ($c) => $c->avatar()->create(['path' => 'a.png']), fn ($c) => $c->avatar()->count()],
+    'belongs-to-many' => [fn ($c) => $c->tags()->attach(Tag::create(['name' => 'x'])), fn ($c) => $c->tags()->count()],
+    'morph-to-many' => [fn ($c) => $c->labels()->attach(Label::create(['name' => 'x'])), fn ($c) => $c->labels()->count()],
+]);
+
+it('writes fields, moves a unique value and moves every row, hidden ones included', function () {
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b', 'email' => ' a@x.nl'])];
+    $orders = $other->orders()->createMany([['status' => 'open'], ['status' => 'old', 'archived' => true]]);
+    $orders[0]->delete();
+    $result = Reconcile::merge($keep, $other)->apply();
+    expect($keep->fresh()->getRawOriginal('email'))->toBe(' a@x.nl')
+        ->and(Customer::withTrashed()->find($other->id)->email)->toBeNull()
+        ->and(Order::withoutGlobalScopes()->withTrashed()->where('customer_id', $keep->id)->pluck('id')->sort()->values()->all())->toBe($orders->pluck('id')->sort()->values()->all())
+        ->and($result->uniqueValuesMoved)->toBe(['email' => ' a@x.nl'])
+        ->and($other->fresh()->trashed())->toBeTrue();
+});
+
+it('moves pivot rows with their columns and leaves shared ones, or deletes them', function (Shared $shared, int $leftOnOther) {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('tags', shared: $shared);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    [$t1, $t2] = [Tag::create(['name' => 'x']), Tag::create(['name' => 'y'])];
+    $keep->tags()->attach($t1, ['role' => 'buyer']);
+    $other->tags()->attach([$t1->id => ['role' => 'owner'], $t2->id => ['role' => 'payer']]);
+    Reconcile::merge($keep, $other)->apply();
+    expect(DB::table('customer_tag')->where(['customer_id' => $keep->id, 'tag_id' => $t2->id])->value('role'))->toBe('payer')
+        ->and(DB::table('customer_tag')->where('customer_id', $other->id)->count())->toBe($leftOnOther);
+})->with([[Shared::Leave, 1], [Shared::Delete, 0]]);
+
+it('deletes paired rows on a composite key and a has-one when asked', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('addresses', pairOn: ['line_1', 'city'], shared: Shared::Delete)
+        ->relation('profile', shared: Shared::Delete);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'Gouda']);
+    $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'Gouda']);
+    $keep->profile()->create(['bio' => 'x']);
+    $other->profile()->create(['bio' => 'y']);
+    $result = Reconcile::merge($keep, $other)->apply();
+    expect($other->addresses()->count())->toBe(0)->and($other->profile()->count())->toBe(0)
+        ->and($keep->addresses()->count())->toBe(1)->and($keep->profile->bio)->toBe('x')
+        ->and(array_keys($result->deleted))->toBe(['addresses', 'profile']);
+});
+
+it('leaves a row picked to stay, and records why', function () {
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    $order = $other->orders()->create(['status' => 'open']);
+    $result = Reconcile::merge($keep, $other)->pick("orders[{$order->id}]", Choice::Leave)->apply();
+    expect($order->fresh()->customer_id)->toBe($other->id)
+        ->and($result->leftBehind['orders'])->toBe([['key' => (string) $order->id, 'reason' => 'picked']]);
+});
+
+it('stops a stale merge and writes nothing', function (Closure $change) {
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b', 'phone' => '06'])];
+    $merge = Reconcile::merge($keep, $other);
+    $change($other);
+    expect(fn () => $merge->apply())->toThrow(StaleMerge::class)
+        ->and($keep->fresh()->phone)->toBeNull();
+})->with([
+    'a related row added' => [fn ($other) => $other->orders()->create(['status' => 'open'])],
+    'a field changed' => [fn ($other) => $other->update(['phone' => '07'])],
+]);
+
+it('applies a plan from an array in a later request', function () {
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b', 'phone' => '06'])];
+    $data = json_decode(json_encode(Reconcile::merge($keep, $other)->pick('phone', Choice::Keep)->toArray()), true);
+    ModelMerge::fromArray($data)->apply();
+    expect($keep->fresh()->phone)->toBeNull()->and($other->fresh()->trashed())->toBeTrue();
+});
+
+it('stops a stale merge applied from an array in a later request', function () {
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    $data = Reconcile::merge($keep, $other)->toArray();
+    $other->update(['name' => 'c']);
+    ModelMerge::fromArray($data)->apply();
+})->throws(StaleMerge::class);
+
+it('refuses to apply a blocked merge', function () {
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    Invoice::create(['customer_id' => $other->id]);
+    Reconcile::merge($keep, $other)->apply();
+})->throws(MergeBlocked::class, 'invoices');
+
+it('rolls everything back when a step fails', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('orders', rowByRow: true);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b', 'phone' => '06'])];
+    $order = $other->orders()->create(['status' => 'open']);
+    Order::saving(fn () => throw new RuntimeException('boom'));
+    expect(fn () => Reconcile::merge($keep, $other)->apply())->toThrow(RuntimeException::class, 'boom')
+        ->and($keep->fresh()->phone)->toBeNull()->and($order->fresh()->customer_id)->toBe($other->id)
+        ->and($other->fresh()->trashed())->toBeFalse();
+});
+
+it('fires model events only when saving row by row', function (bool $rowByRow, int $saves) {
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('orders', rowByRow: $rowByRow);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    $other->orders()->createMany([['status' => 'a'], ['status' => 'b']]);
+    $count = 0;
+    Order::saved(function () use (&$count) {
+        $count++;
+    });
+    Reconcile::merge($keep, $other)->apply();
+    expect($count)->toBe($saves);
+})->with([[false, 0], [true, 2]]);
+
+it('retires by marking when there are no soft deletes, so the merge cannot run twice', function () {
+    Vendor::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id');
+    [$keep, $other] = [Vendor::create(vendorRow()), Vendor::create(vendorRow())];
+    Reconcile::merge($keep, $other)->apply();
+    expect($other->fresh()->merged_into_id)->toBe($keep->id)
+        ->and(fn () => Reconcile::merge($keep, $other->fresh()))->toThrow(CannotMerge::class, 'retired');
+});
+
+it('retires by deleting when the model says so', function () {
+    Vendor::$configure = fn (Reconciliation $r) => $r->retire(Retire::Delete);
+    [$keep, $other] = [Vendor::create(vendorRow()), Vendor::create(vendorRow())];
+    $result = Reconcile::merge($keep, $other)->apply();
+    expect(Vendor::find($other->id))->toBeNull()->and($result->retired)->toBe(Retire::Delete);
+});
+
+it('fires RecordsMerged once, after the commit', function () {
+    Event::fake([RecordsMerged::class]);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    DB::transaction(function () use ($keep, $other) {
+        Reconcile::merge($keep, $other)->apply();
+        Event::assertNotDispatched(RecordsMerged::class);
+    });
+    Event::assertDispatchedTimes(RecordsMerged::class, 1);
+});
+
+it('merges models with string keys under a custom name', function () {  // Review Focus 2
+    Account::$configure = fn (Reconciliation $r) => $r->relation('entries')->retire(Retire::Mark, 'merged_into_id');
+    [$keep, $other] = [Account::create(['name' => 'a']), Account::create(['name' => 'b'])];
+    $entry = $other->entries()->create(['amount' => 5]);
+    $result = Reconcile::merge($keep, $other)->apply();
+    expect($entry->fresh()->account_code)->toBe($keep->code)
+        ->and($result->keptKey)->toBe($keep->code)->and($result->moved['entries'])->toBe([(string) $entry->id]);
+});
+
+it('moves morph rows stored under a morph map alias', function () {  // Review Focus 3
+    Relation::enforceMorphMap(['customer' => Customer::class, 'tag' => Tag::class]);
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    $comment = $other->comments()->create(['body' => 'hi']);
+    Reconcile::merge($keep, $other)->apply();
+    expect($comment->fresh()->commentable_id)->toBe($keep->id)->and($comment->fresh()->commentable_type)->toBe('customer');
+});
+
+it('moves thousands of rows in one statement', function () {  // Review Focus 4
+    [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+    Order::insert(array_fill(0, 2000, ['customer_id' => $other->id, 'status' => 'open']));
+    DB::enableQueryLog();
+    Reconcile::merge($keep, $other)->apply();
+    expect(Order::withoutGlobalScopes()->where('customer_id', $keep->id)->count())->toBe(2000)
+        ->and(collect(DB::getQueryLog())->filter(fn ($q) => str_starts_with($q['query'], 'update "orders"'))->count())->toBe(1);
+});
+
+describe('what moves', function () {
+    it('changes nothing on a moved row but its link and updated_at', function (bool $rowByRow, bool $partly) {
+        $this->travelTo('2026-01-01 10:00:00');
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: $rowByRow));
+        $orders = $other->orders()->createMany([['status' => 'open'], ['status' => 'old', 'archived' => true], ['status' => 'paid']]);
+        $orders[1]->delete();
+        $before = DB::table('orders')->get()->keyBy('id')->map(fn (stdClass $row): array => (array) $row)->all();
+        $this->travelTo('2026-02-02 10:00:00');
+        $merge = Reconcile::merge($keep, $other);
+        ($partly ? $merge->pick("orders[{$orders[2]->id}]", Choice::Leave) : $merge)->apply();
+
+        foreach (DB::table('orders')->get() as $row) {
+            $stays = $partly && $row->id === $orders[2]->id;
+            expect((array) $row)->toBe($stays ? $before[$row->id] : [...$before[$row->id], 'customer_id' => $keep->id, 'updated_at' => '2026-02-02 10:00:00']);
+        }
+    })->with(['in bulk' => [false], 'row by row' => [true]])->with(['all' => [false], 'some' => [true]]);
+
+    it('touches a pivot row only when the relation keeps its timestamps', function (string $relation, array $touched, bool $rowByRow, bool $partly) {
+        Schema::table('customer_tag', function (Blueprint $table) {
+            foreach (['created_at', 'updated_at', 'linked_at', 'relinked_at'] as $column) {
+                $table->timestamp($column)->default('2026-01-01 10:00:00');
+            }
+        });
+        Customer::resolveRelationUsing('createdTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class)->withTimestamps(updatedAt: false));
+        Customer::resolveRelationUsing('updatedTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class)->withPivot('updated_at'));
+        $this->travelTo('2026-02-02 10:00:00');
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($relation, rowByRow: $rowByRow));
+        [$one, $two] = [Tag::create(['name' => 'x']), Tag::create(['name' => 'y'])];
+        $other->tags()->attach([$one->id => ['role' => 'owner'], $two->id => ['role' => 'payer']]);
+        $before = DB::table('customer_tag')->orderBy('tag_id')->get()->map(fn (stdClass $row): array => (array) $row)->all();
+        $merge = Reconcile::merge($keep, $other);
+        ($partly ? $merge->pick("{$relation}[{$two->id}]", Choice::Leave) : $merge)->apply();
+        $moved = ['customer_id' => $keep->id, ...array_fill_keys($touched, '2026-02-02 10:00:00')];
+        expect(DB::table('customer_tag')->orderBy('tag_id')->get()->map(fn (stdClass $row): array => (array) $row)->all())
+            ->toBe([[...$before[0], ...$moved], $partly ? $before[1] : [...$before[1], ...$moved]]);
+    })->with([
+        'no timestamps' => ['tags', []],
+        'a custom pivot without timestamps' => ['castTags', []],
+        'timestamps' => ['stampedTags', ['updated_at']],
+        'timestamps of another name' => ['customStampedTags', ['relinked_at']],
+        'only created_at' => ['createdTags', []],
+        'updated_at as any other column' => ['updatedTags', []],
+    ])->with(['in bulk' => [false], 'row by row' => [true]])->with(['all' => [false], 'some' => [true]]);
+
+    it('moves every kind of relation row by row as well, with the events of its model', function (string $relation, Closure $give, string $model) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($relation, rowByRow: true));
+        $give($other);
+        $saved = [];
+        $model::saved(function (Model $row) use (&$saved) {
+            $saved[] = $row::class;
+        });
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($saved)->toBe([$model])->and($result->moved[$relation])->toHaveCount(1)
+            ->and($keep->{$relation}()->count())->toBe(1)->and($other->{$relation}()->count())->toBe(0);
+    })->with([
+        'has-many' => ['orders', fn (Customer $c) => $c->orders()->create(['status' => 'open']), Order::class],
+        'has-one' => ['profile', fn (Customer $c) => $c->profile()->create(['bio' => 'x']), Profile::class],
+        'morph-many' => ['comments', fn (Customer $c) => $c->comments()->create(['body' => 'hi']), Comment::class],
+        'belongs-to-many' => ['castTags', fn (Customer $c) => $c->tags()->attach(Tag::create(['name' => 'x'])), CastTag::class],
+        'morph-to-many' => ['labels', fn (Customer $c) => $c->labels()->attach(Label::create(['name' => 'x'])), MorphPivot::class],
+    ]);
+
+    it('leaves rows of another morph type alone that hold the same key', function (bool $rowByRow, bool $partly) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('comments', rowByRow: $rowByRow)->relation('labels', rowByRow: $rowByRow));
+        [$one, $two] = [Label::create(['name' => 'x']), Label::create(['name' => 'y'])];
+        $other->labels()->attach([$one->id, $two->id]);
+        $comments = $other->comments()->createMany([['body' => 'hi'], ['body' => 'ho']]);
+        DB::table('labelables')->insert(['label_id' => $one->id, 'labelable_type' => Vendor::class, 'labelable_id' => $other->id]);
+        DB::table('comments')->insert(['commentable_type' => Vendor::class, 'commentable_id' => $other->id, 'body' => 'of a vendor']);
+        $merge = Reconcile::merge($keep, $other);
+        ($partly ? $merge->pick("labels[{$two->id}]", Choice::Leave)->pick("comments[{$comments[1]->id}]", Choice::Leave) : $merge)->apply();
+        expect(DB::table('labelables')->where('labelable_type', Vendor::class)->pluck('labelable_id')->all())->toBe([$other->id])
+            ->and(DB::table('comments')->where('commentable_type', Vendor::class)->pluck('commentable_id')->all())->toBe([$other->id])
+            ->and([$keep->labels()->count(), $keep->comments()->count()])->toBe($partly ? [1, 1] : [2, 2])
+            ->and([$other->labels()->count(), $other->comments()->count()])->toBe($partly ? [1, 1] : [0, 0]);
+    })->with(['in bulk' => [false], 'row by row' => [true]])->with(['all' => [false], 'some' => [true]]);
+
+    it('moves in lists of 500 when a row stays', function () {
+        [$keep, $other] = storedCustomers();
+        Order::insert(array_fill(0, 1002, ['customer_id' => $other->id, 'status' => 'open']));
+        $stays = Order::query()->max('id');
+        DB::enableQueryLog();
+        $result = Reconcile::merge($keep, $other)->pick("orders[{$stays}]", Choice::Leave)->apply();
+        expect(Order::query()->where('customer_id', $keep->id)->count())->toBe(1001)
+            ->and(Order::query()->where('customer_id', $other->id)->pluck('id')->all())->toBe([$stays])
+            ->and($result->moved['orders'])->toHaveCount(1001)
+            ->and(collect(DB::getQueryLog())->filter(fn ($q) => str_starts_with($q['query'], 'update "orders"'))->count())->toBe(3);
+    });
+
+    it('moves the rows of two relations over one table, each by its own column', function (bool $rowByRow) {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('homeGames', rowByRow: $rowByRow)->relation('awayGames', rowByRow: $rowByRow));
+        $third = Member::create(['name' => 'c']);
+        $game = fn (Member $home, Member $away): Game => Game::create(['home_id' => $home->id, 'away_id' => $away->id, 'played_on' => '2026-01-01']);
+        [$both, $home, $away] = [$game($other, $other), $game($other, $third), $game($third, $other)];
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(Game::query()->orderBy('id')->get(['home_id', 'away_id'])->map(fn (Game $game): array => [$game->home_id, $game->away_id])->all())
+            ->toBe([[$keep->id, $keep->id], [$keep->id, $third->id], [$third->id, $keep->id]])
+            ->and($result->moved)->toBe(['homeGames' => [(string) $both->id, (string) $home->id], 'awayGames' => [(string) $both->id, (string) $away->id]]);
+    })->with(['in bulk' => [false], 'row by row' => [true]]);
+
+    it('moves the rows of two relations over the same link once, and lists them under both', function (bool $first, bool $second, int $saves) {
+        Customer::resolveRelationUsing('allOrders', fn (Customer $customer) => $customer->hasMany(Order::class));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: $first)->relation('allOrders', rowByRow: $second)->relation('tags')->relation('castTags'));
+        [$one, $two] = $other->orders()->createMany([['status' => 'a'], ['status' => 'b']])->all();
+        $other->tags()->attach($tag = Tag::create(['name' => 'x']));
+        $count = 0;
+        Order::saved(function () use (&$count) {
+            $count++;
+        });
+        $result = Reconcile::merge($keep, $other)->pick("orders[{$two->id}]", Choice::Leave)->pick("allOrders[{$two->id}]", Choice::Leave)->apply();
+        expect($result->moved)->toBe(['orders' => [(string) $one->id], 'allOrders' => [(string) $one->id], 'tags' => [(string) $tag->id], 'castTags' => [(string) $tag->id]])
+            ->and($keep->orders()->pluck('id')->all())->toBe([$one->id])->and($other->orders()->pluck('id')->all())->toBe([$two->id])
+            ->and($keep->tags()->count())->toBe(1)->and($count)->toBe($saves);
+    })->with(['in bulk' => [false, false, 0], 'the first row by row' => [true, false, 1], 'the second row by row' => [false, true, 1]]);
+
+    it('moves rows of the own table, the retired record included', function (bool $rowByRow) {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('referrals', rowByRow: $rowByRow));
+        $third = Member::create(['name' => 'c', 'referrer_id' => $other->id]);
+        $other->update(['referrer_id' => $other->id]);
+        Reconcile::merge($keep, $other)->pick('referrer_id', Choice::Keep)->apply();
+        expect([$keep->fresh()->referrer_id, $other->fresh()->referrer_id, $third->fresh()->referrer_id])->toBe([null, $keep->id, $keep->id])
+            ->and($other->fresh()->merged_into_id)->toBe($keep->id);
+    })->with(['in bulk' => [false], 'row by row' => [true]]);
+
+    it('moves a row whose link is its primary key', function (bool $rowByRow) {
+        Schema::create('passports', function (Blueprint $table) {
+            $table->foreignId('customer_id')->primary()->constrained();
+            $table->string('number');
+        });
+        $passport = new class extends Model
+        {
+            public $timestamps = false;
+
+            public $incrementing = false;
+
+            protected $table = 'passports';
+
+            protected $primaryKey = 'customer_id';
+        };
+        Customer::resolveRelationUsing('passport', fn (Customer $customer) => $customer->hasOne($passport::class, 'customer_id'));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('passport', rowByRow: $rowByRow));
+        DB::table('passports')->insert(['customer_id' => $other->id, 'number' => 'X1']);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('passports')->get()->map(fn (stdClass $row): array => (array) $row)->all())->toBe([['customer_id' => $keep->id, 'number' => 'X1']])
+            ->and($result->moved)->toBe(['passport' => [(string) $other->id]]);
+    })->with(['in bulk' => [false], 'row by row' => [true]]);
+
+    it('moves the key as it is stored, whatever the row makes of it', function () {
+        $order = new class extends Order
+        {
+            protected $table = 'orders';
+
+            protected function customerId(): Attribute
+            {
+                return Attribute::make(get: fn (int $id): string => "C-{$id}", set: fn (): never => throw new LogicException('set'));
+            }
+        };
+        Customer::resolveRelationUsing('codedOrders', fn (Customer $customer) => $customer->hasMany($order::class, 'customer_id'));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('codedOrders', rowByRow: true));
+        DB::table('orders')->insert(['customer_id' => $other->id, 'status' => 'open']);
+        Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('orders')->pluck('customer_id')->all())->toBe([$keep->id]);
+    });
+
+    it('merges on a connection with a table prefix', function () {
+        [$keep, $other] = prefixedVendors(fn (Reconciliation $r) => $r->relation('contacts')->retire(Retire::Delete)->ignoreLink('"vendor_files"', 'vendor_id'));
+        DB::connection('prefixed')->table('vendor_contacts')->insert(['vendor_id' => $other->id, 'name' => 'c']);
+        Reconcile::merge($keep, $other)->apply();
+        expect(DB::connection('prefixed')->table('vendor_contacts')->pluck('vendor_id')->all())->toBe([$keep->id])
+            ->and(DB::connection('prefixed')->table('vendors')->pluck('id')->all())->toBe([$keep->id]);
+    });
+});
+
+describe('paired rows', function () {
+    it('lists them by their primary key, not by what they pair on', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders')->relation('addresses', pairOn: ['line_1', 'city']));
+        $keep->addresses()->createMany([['line_1' => 'Main 1', 'city' => 'x'], ['line_1' => 'Main 2', 'city' => 'x']]);
+        $rows = $other->addresses()->createMany([['line_1' => 'Main 1', 'city' => 'x'], ['line_1' => 'Main 2', 'city' => 'x'], ['line_1' => 'Main 3', 'city' => 'x']]);
+        $result = Reconcile::merge($keep, $other)->pick('addresses[Main 2,x]', Choice::Delete)->apply();
+        expect($result->moved)->toBe(['orders' => [], 'addresses' => [(string) $rows[2]->id]])
+            ->and($result->leftBehind)->toBe(['orders' => [], 'addresses' => [['key' => (string) $rows[0]->id, 'reason' => 'paired']]])
+            ->and($result->deleted)->toBe(['orders' => [], 'addresses' => [(string) $rows[1]->id]])
+            ->and($other->addresses()->pluck('id')->all())->toBe([$rows[0]->id])->and($keep->addresses()->count())->toBe(3);
+    });
+
+    it('soft-deletes one when its model does, and leaves one that already is as it was', function () {
+        $this->travelTo('2026-02-02 10:00:00');
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', pairOn: ['status'], shared: Shared::Delete));
+        $keep->orders()->createMany([['status' => 'open'], ['status' => 'paid']]);
+        [$open, $paid] = $other->orders()->createMany([['status' => 'open', 'archived' => true], ['status' => 'paid', 'deleted_at' => '2026-01-01 00:00:00']])->all();
+        $deleted = [];
+        Order::deleted(function (Order $order) use (&$deleted) {
+            $deleted[] = $order->id;
+        });
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($result->deleted)->toBe(['orders' => [(string) $open->id, (string) $paid->id]])->and($deleted)->toBe([$open->id])
+            ->and(DB::table('orders')->where('customer_id', $other->id)->orderBy('id')->pluck('deleted_at')->all())->toBe(['2026-02-02 10:00:00', '2026-01-01 00:00:00']);
+    });
+
+    it('deletes a pivot row of its own morph type only', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('labels', shared: Shared::Delete));
+        $label = Label::create(['name' => 'x']);
+        $keep->labels()->attach($label);
+        $other->labels()->attach($label);
+        DB::table('labelables')->insert(['label_id' => $label->id, 'labelable_type' => Vendor::class, 'labelable_id' => $other->id]);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('labelables')->where('labelable_id', $other->id)->pluck('labelable_type')->all())->toBe([Vendor::class])
+            ->and($result->deleted)->toBe(['labels' => [(string) $label->id]]);
+    });
+
+    it('deletes a row once that two relations hold', function (Closure $relate) {
+        Customer::resolveRelationUsing('allAddresses', fn (Customer $customer) => $customer->hasMany(Address::class));
+        Schema::table('addresses', fn (Blueprint $table) => $table->foreignId('billed_id')->nullable()->constrained('customers'));
+        Customer::resolveRelationUsing('billed', fn (Customer $customer) => $customer->hasMany(Address::class, 'billed_id'));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $relate($r->ignoreLink('addresses', 'billed_id')));
+        $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x', 'billed_id' => $keep->id]);
+        $row = $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'x', 'billed_id' => $other->id]);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(Address::query()->find($row->id))->toBeNull()->and(array_values($result->deleted))->toBe([[(string) $row->id], [(string) $row->id]]);
+    })->with([
+        'over the same link' => [fn (Reconciliation $r) => $r->relation('addresses', ['line_1'], Shared::Delete)->relation('allAddresses', ['city'], Shared::Delete)],
+        'over two columns' => [fn (Reconciliation $r) => $r->relation('addresses', ['line_1'], Shared::Delete)->relation('billed', ['line_1'], Shared::Delete)],
+    ]);
+});
+
+describe('the fields', function () {
+    it('copies what is stored, without reading it through a cast, accessor or mutator', function () {
+        [$keep, $other] = storedCustomers(null, ['name' => 'a'], ['name' => 'b', 'private_note' => 'secret', 'nickname' => 'shout', 'vip' => true]);
+        DB::table('customers')->where('id', $other->id)->update(['settings' => '{"b": 1,   "a": 2}', 'phone' => ' 06 ']);
+        $stored = (array) DB::table('customers')->find($other->id);
+        $result = Reconcile::merge($keep, $other)->pick('name', Choice::Take)->pick('vip', Choice::Take)->apply();
+        $taken = ['name', 'nickname', 'phone', 'vip', 'settings', 'private_note'];
+        expect(array_intersect_key((array) DB::table('customers')->find($keep->id), array_flip($taken)))->toBe(array_intersect_key($stored, array_flip($taken)))
+            ->and($keep->fresh()->private_note)->toBe('secret')->and($keep->fresh()->settings)->toBe(['b' => 1, 'a' => 2])
+            ->and(array_keys($result->fieldsWritten))->toBe($taken)
+            ->and($result->fieldsWritten['name'])->toBe(['from' => 'a', 'to' => 'b'])
+            ->and($result->fieldsWritten['private_note'])->toBe(['from' => null, 'to' => $stored['private_note']]);
+    });
+
+    it('writes a value that the model itself takes for the same', function () {
+        $keep = TimedCustomer::create(['name' => 'a']);
+        $other = TimedCustomer::create(['name' => 'a']);
+        DB::table('customers')->where('id', $keep->id)->update(['born_on' => '2026-01-01 10:00:00.111111']);
+        DB::table('customers')->where('id', $other->id)->update(['born_on' => '2026-01-01 10:00:00.222222']);
+        Customer::$configure = null;
+        $result = Reconcile::merge($keep, $other)->pick('born_on', Choice::Take)->apply();
+        expect(DB::table('customers')->where('id', $keep->id)->value('born_on'))->toBe('2026-01-01 10:00:00.222222')
+            ->and($result->fieldsWritten)->toBe(['born_on' => ['from' => '2026-01-01 10:00:00.111111', 'to' => '2026-01-01 10:00:00.222222']]);
+    });
+
+    it('takes an empty value when that is picked', function () {
+        [$keep, $other] = storedCustomers(null, ['phone' => '06']);
+        $result = Reconcile::merge($keep, $other)->pick('phone', Choice::Take)->apply();
+        expect($keep->fresh()->phone)->toBeNull()->and($result->fieldsWritten)->toBe(['phone' => ['from' => '06', 'to' => null]]);
+    });
+
+    it('tells what is stored when an event of the model changed it', function () {
+        [$keep, $other] = storedCustomers(null, [], ['phone' => '06 12']);
+        Customer::saving(fn (Customer $customer) => $customer->phone = str_replace(' ', '', (string) $customer->phone));
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($keep->fresh()->phone)->toBe('0612')->and($result->fieldsWritten)->toBe(['phone' => ['from' => null, 'to' => '0612']]);
+    });
+
+    it('does not save the kept record without a picked field', function () {
+        $this->travelTo('2026-01-01 10:00:00');
+        [$keep, $other] = storedCustomers();
+        $before = (array) DB::table('customers')->find($keep->id);
+        $this->travelTo('2026-02-02 10:00:00');
+        $saved = 0;
+        Customer::saving(function () use (&$saved) {
+            $saved++;
+        });
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($saved)->toBe(0)->and((array) DB::table('customers')->find($keep->id))->toBe($before)->and($result->fieldsWritten)->toBe([]);
+    });
+
+    it('moves a unique value over the one the kept record has, and one of several columns', function () {
+        [$keep, $other] = twoVendors(['slug' => 'kept', 'email' => null, 'region' => 'north'], ['slug' => 'acme', 'email' => 'a@x.nl', 'region' => 'north']);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($result->uniqueValuesMoved)->toBe(['email' => 'a@x.nl'])
+            ->and($keep->fresh()->email)->toBe('a@x.nl')->and($other->fresh()->email)->toBeNull();
+
+        [$keep, $other] = twoMembers(keep: ['code' => 'OLD'], other: ['code' => 'NEW']);
+        $result = Reconcile::merge($keep, $other)->pick('code', Choice::Take)->apply();
+        expect($result->uniqueValuesMoved)->toBe(['code' => 'NEW'])->and($result->fieldsWritten)->toBe(['code' => ['from' => 'OLD', 'to' => 'NEW']])
+            ->and($keep->fresh()->code)->toBe('NEW')->and($other->fresh()->code)->toBeNull();
+    });
+
+    it('writes the own link of the kept record before the rows move', function () {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('referrals'));
+        $third = Member::create(['name' => 'c']);
+        $keep->update(['referrer_id' => $other->id]);
+        $other->update(['referrer_id' => $third->id]);
+        Reconcile::merge($keep, $other)->pick('referrer_id', Choice::Take)->pick("referrals[{$keep->id}]", Choice::Leave)->apply();
+        expect($keep->fresh()->referrer_id)->toBe($third->id)->and($other->fresh())->toBeNull();
+    });
+});
+
+describe('a merge that stops', function () {
+    it('refuses a plan that was applied before', function (Closure $make, string $message) {
+        [$keep, $other] = $make();
+        $merge = Reconcile::merge($keep, $other);
+        $merge->apply();
+        expectNothingWritten($merge, CannotMerge::class, $keep::class." {$keep->getKey()}", $message);
+    })->with([
+        'soft-deleted' => [fn () => storedCustomers(), 'the other record is already retired'],
+        'marked' => [fn () => twoMembers(), 'the other record is already retired'],
+        'deleted' => [fn () => twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)), 'the other record is not in the database'],
+    ]);
+
+    it('refuses the opposite merge once one of the two is done', function () {
+        [$keep, $other] = storedCustomers();
+        $opposite = Reconcile::merge($other, $keep);
+        Reconcile::merge($keep, $other)->apply();
+        expectNothingWritten($opposite, CannotMerge::class, 'the kept record is already retired');
+    });
+
+    it('refuses a record that is gone', function () {
+        [$keep, $other] = storedCustomers();
+        $merge = Reconcile::merge($keep, $other);
+        DB::table('customers')->delete($keep->id);
+        expectNothingWritten($merge, CannotMerge::class, 'the kept record is not in the database');
+    });
+
+    it('says the plan is stale before it says what blocks it', function () {
+        [$keep, $other] = storedCustomers();
+        $merge = Reconcile::merge($keep, $other);
+        Invoice::create(['customer_id' => $other->id]);
+        $other->update(['phone' => '06']);
+        expectNothingWritten($merge, StaleMerge::class);
+    });
+
+    it('names every conflict, and no value that is stored', function () {
+        Schema::table('orders', fn (Blueprint $table) => $table->unique(['customer_id', 'archived']));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', pairOn: ['status']), ['phone' => '06-private']);
+        $keep->orders()->create(['status' => 'kept-private']);
+        $order = $other->orders()->create(['status' => 'other-private']);
+        Invoice::create(['customer_id' => $other->id]);
+        $merge = Reconcile::merge($keep, $other);
+        expectNothingWritten($merge, MergeBlocked::class, Customer::class." {$other->id}", 'invoices', 'customer_id', 'orders_customer_id_archived_unique', "row {$order->id} of orders");
+        expect(fn () => $merge->apply())->toThrow(fn (MergeBlocked $e) => expect($e->getMessage())->not->toContain('private'));
+    });
+
+    it('stops when an event of a model cancels a write', function (Closure $make, Closure $cancel, string $class, string $what) {
+        [$keep, $other] = $make();
+        $cancel();
+        $key = DB::table((new $class)->getTable())->where($class === Customer::class && $what === 'save' ? ['id' => $keep->id] : [])->max('id');
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, $keep::class." {$keep->id}", "{$class} {$key}", $what);
+    })->with([
+        'saving the kept record' => [fn () => storedCustomers(other: ['phone' => '06']), fn () => Customer::saving(fn () => false), Customer::class, 'save'],
+        'updating the kept record' => [fn () => storedCustomers(other: ['phone' => '06']), fn () => Customer::updating(fn () => false), Customer::class, 'save'],
+        'saving a row' => [fn () => tap(storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true)), fn (array $two) => $two[1]->orders()->create(['status' => 'x'])), fn () => Order::saving(fn () => false), Order::class, 'save'],
+        'updating a row' => [fn () => tap(storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true)), fn (array $two) => $two[1]->orders()->create(['status' => 'x'])), fn () => Order::updating(fn () => false), Order::class, 'save'],
+        'deleting a paired row' => [fn () => tap(storedCustomers(fn (Reconciliation $r) => $r->relation('profile', shared: Shared::Delete)), fn (array $two) => array_map(fn (Customer $c) => $c->profile()->create(['bio' => 'x']), $two)), fn () => Profile::deleting(fn () => false), Profile::class, 'delete'],
+        'soft-deleting the other record' => [fn () => storedCustomers(), fn () => Customer::deleting(fn () => false), Customer::class, 'delete'],
+        'deleting the other record' => [fn () => storedCustomers(fn (Reconciliation $r) => $r->retire(Retire::Delete)), fn () => Customer::deleting(fn () => false), Customer::class, 'delete'],
+        'force-deleting the other record' => [fn () => storedCustomers(fn (Reconciliation $r) => $r->retire(Retire::Delete)), fn () => Customer::forceDeleting(fn () => false), Customer::class, 'delete'],
+    ]);
+
+    it('stops when a relation goes by a morph key without its type, next to the one with it', function (array $names) {
+        Customer::resolveRelationUsing('untypedComments', fn (Customer $customer) => $customer->hasMany(Comment::class, 'commentable_id'));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($names[0])->relation($names[1]));
+        $other->comments()->create(['body' => 'hi']);
+        Comment::create(['commentable_type' => Vendor::class, 'commentable_id' => $other->id, 'body' => 'of a vendor']);
+        expectNothingWritten(Reconcile::merge($keep, $other), StaleMerge::class);
+    })->with(['after it' => [['comments', 'untypedComments']], 'before it' => [['untypedComments', 'comments']]]);
+
+    it('leaves nothing behind, whichever statement fails', function (bool $rowByRow) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: $rowByRow)->relation('tags', shared: Shared::Delete, rowByRow: $rowByRow)
+            ->relation('addresses', ['line_1'], Shared::Delete, $rowByRow), other: ['phone' => '06', 'email' => 'a@x.nl']);
+        $tag = Tag::create(['name' => 'x']);
+        foreach ([$keep, $other] as $customer) {
+            $customer->tags()->attach($tag);
+            $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+        }
+        $other->tags()->attach(Tag::create(['name' => 'y']));
+        $other->orders()->create(['status' => 'open']);
+        $merge = Reconcile::merge($keep, $other);
+        $before = everyRow();
+        [$statement, $failing, $result] = [0, 0, null];
+        DB::connection()->beforeExecuting(function (string $sql, array $bindings, Connection $connection) use (&$statement, &$failing) {
+            if ($connection->transactionLevel() > 0 && ++$statement === $failing) {
+                throw new RuntimeException('boom');
+            }
+        });
+
+        while ($result === null) {
+            [$statement, $failing] = [0, $failing + 1];
+
+            try {
+                $result = $merge->apply();
+            } catch (RuntimeException $e) {
+                expect($e->getMessage())->toBe('boom')->and(everyRow())->toBe($before)->and(DB::transactionLevel())->toBe(0);
+            }
+        }
+
+        expect($failing)->toBeGreaterThan(20)->and($result->moved['orders'])->toHaveCount(1)->and($other->fresh()->trashed())->toBeTrue();
+    })->with(['in bulk' => [false], 'row by row' => [true]]);
+
+    it('stops when an event of a row undoes its move', function (Closure $undo) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true));
+        $other->orders()->create(['status' => 'open']);
+        $undo($other);
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, Customer::class." {$keep->id}", 'orders');
+    })->with([
+        'before it is saved' => [fn (Customer $other) => Order::saving(fn (Order $order) => $order->customer_id = $other->id)],
+        'after it is saved' => [fn (Customer $other) => Order::saved(fn (Order $order) => DB::table('orders')->where('id', $order->id)->update(['customer_id' => $other->id]))],
+        'by deleting it' => [fn () => Order::saved(fn (Order $order) => $order->newModelQuery()->whereKey($order->id)->toBase()->delete())],
+    ]);
+});
+
+describe('related rows that change between the check and the move', function () {
+    it('stops and rolls back', function (Closure $configure, Closure $give, Closure $meanwhile, ?string $leave) {
+        [$keep, $other] = storedCustomers($configure, other: ['phone' => '06']);
+        $give($keep, $other);
+        $merge = Reconcile::merge($keep, $other);
+        // The kept record is saved after the check and before any row moves.
+        Customer::updated(fn () => $meanwhile($other));
+        expectNothingWritten($leave === null ? $merge : $merge->pick($leave, Choice::Leave), StaleMerge::class, Customer::class." {$keep->id}");
+    })->with([
+        'a row added to the ones that all move' => [
+            fn (Reconciliation $r) => $r->relation('orders'),
+            fn (Customer $keep, Customer $other) => $other->orders()->create(['status' => 'a']),
+            fn (Customer $other) => DB::table('orders')->insert(['customer_id' => $other->id, 'status' => 'new']),
+            null,
+        ],
+        'a first row added' => [
+            fn (Reconciliation $r) => $r->relation('orders'),
+            fn () => null,
+            fn (Customer $other) => DB::table('orders')->insert(['customer_id' => $other->id, 'status' => 'new']),
+            null,
+        ],
+        'a row gone from the ones that all move' => [
+            fn (Reconciliation $r) => $r->relation('orders'),
+            fn (Customer $keep, Customer $other) => $other->orders()->create(['status' => 'a']),
+            fn () => DB::table('orders')->delete(),
+            null,
+        ],
+        'a row gone from the ones that move next to one that stays' => [
+            fn (Reconciliation $r) => $r->relation('orders'),
+            fn (Customer $keep, Customer $other) => $other->orders()->createMany([['id' => 71, 'status' => 'a'], ['id' => 72, 'status' => 'b']]),
+            fn () => DB::table('orders')->delete(72),
+            'orders[71]',
+        ],
+        'a row gone that is saved by itself' => [
+            fn (Reconciliation $r) => $r->relation('orders', rowByRow: true),
+            fn (Customer $keep, Customer $other) => $other->orders()->create(['status' => 'a']),
+            fn () => DB::table('orders')->delete(),
+            null,
+        ],
+        'a row added to the ones that are saved by themselves' => [
+            fn (Reconciliation $r) => $r->relation('orders', rowByRow: true),
+            fn (Customer $keep, Customer $other) => $other->orders()->create(['status' => 'a']),
+            fn (Customer $other) => DB::table('orders')->insert(['customer_id' => $other->id, 'status' => 'new']),
+            null,
+        ],
+        'a pivot row added' => [
+            fn (Reconciliation $r) => $r->relation('tags'),
+            fn (Customer $keep, Customer $other) => $other->tags()->attach([Tag::create(['name' => 'x'])->id]) ?? Tag::create(['id' => 9, 'name' => 'y']),
+            fn (Customer $other) => DB::table('customer_tag')->insert(['customer_id' => $other->id, 'tag_id' => 9]),
+            null,
+        ],
+        'a paired row gone' => [
+            fn (Reconciliation $r) => $r->relation('profile', shared: Shared::Delete),
+            fn (Customer $keep, Customer $other) => array_map(fn (Customer $customer) => $customer->profile()->create(['bio' => 'x']), [$keep, $other]),
+            fn (Customer $other) => DB::table('profiles')->where('customer_id', $other->id)->delete(),
+            null,
+        ],
+        'a paired pivot row gone' => [
+            fn (Reconciliation $r) => $r->relation('tags', shared: Shared::Delete),
+            fn (Customer $keep, Customer $other) => ($tag = Tag::create(['name' => 'x'])) && array_map(fn (Customer $customer) => $customer->tags()->attach($tag), [$keep, $other]),
+            fn (Customer $other) => DB::table('customer_tag')->where('customer_id', $other->id)->delete(),
+            null,
+        ],
+    ]);
+});
+
+describe('the transaction', function () {
+    it('locks both records with one query, in the order of their keys', function (bool $turned) {
+        DB::connection()->setQueryGrammar(new class(DB::connection()) extends SQLiteGrammar
+        {
+            protected function compileLock(Builder $query, $value): string
+            {
+                return $value === true ? '/* for update */' : '';
+            }
+        });
+        [$keep, $other] = $turned ? array_reverse(storedCustomers()) : storedCustomers();
+        $merge = Reconcile::merge($keep, $other);
+        $inside = [];
+        DB::listen(function (QueryExecuted $query) use (&$inside) {
+            if ($query->connection->transactionLevel() > 0) {
+                $inside[] = $query->sql;
+            }
+        });
+        $merge->apply();
+        expect($inside[0])->toBe('select * from "customers" where "id" in (?, ?) order by "id" asc /* for update */');
+    })->with(['one way' => [false], 'the other way' => [true]]);
+
+    it('reads nothing about the schema while the records are locked', function (Closure $make) {
+        [$keep, $other] = $make();
+        $data = Reconcile::merge($keep, $other)->toArray();
+        $merge = ModelMerge::fromArray($data);
+        app()->forgetScopedInstances();
+        $inside = [];
+        DB::listen(function (QueryExecuted $query) use (&$inside) {
+            if ($query->connection->transactionLevel() > 0) {
+                $inside[] = $query->sql;
+            }
+        });
+        $merge->apply();
+        expect(count($inside))->toBeGreaterThan(3)->and(preg_grep('/pragma|sqlite_(master|schema)/i', $inside))->toBe([]);
+    })->with([
+        'every kind of relation' => [function () {
+            [$keep, $other] = storedCustomers(other: ['phone' => '06', 'email' => 'a@x.nl']);
+            foreach ([$keep, $other] as $customer) {
+                $customer->orders()->create(['status' => 'open']);
+                $customer->addresses()->create(['line_1' => "Main {$customer->id}", 'city' => 'x']);
+                $customer->comments()->create(['body' => 'x']);
+                $customer->tags()->attach(Tag::create(['name' => 'x']));
+                $customer->labels()->attach(Label::create(['name' => 'x']));
+            }
+
+            return [$keep, $other];
+        }],
+        'a connection of its own, without foreign keys' => [function () {
+            config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
+            Schema::connection('second')->create('vendors', function (Blueprint $table) {
+                $table->id();
+                $table->string('email')->nullable()->unique();
+                $table->integer('merged_into_id')->nullable();
+            });
+            Vendor::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id')->ignore('name', 'slug', 'region');
+            $vendor = fn (?string $email): Vendor => tap((new Vendor)->setConnection('second')->fill(['email' => $email]))->save();
+
+            return [$vendor(null), $vendor('a@x.nl')];
+        }],
+        'marking' => [fn () => twoMembers(fn (Reconciliation $r) => $r->relation('referrals')->relation('friends')->relation('homeGames'), other: ['code' => 'x'])],
+        'deleting' => [fn () => twoVendors([], [], fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('contacts')->relation('files'))],
+    ]);
+
+    it('rolls back with the transaction around it, and fires nothing', function () {
+        Event::fake([RecordsMerged::class]);
+        [$keep, $other] = storedCustomers(other: ['phone' => '06']);
+        $other->orders()->create(['status' => 'open']);
+        $before = everyRow();
+        DB::beginTransaction();
+        Reconcile::merge($keep, $other)->apply();
+        DB::rollBack();
+        // A later commit must not bring the event back.
+        DB::transaction(fn () => null);
+        expect(everyRow())->toBe($before);
+        Event::assertNotDispatched(RecordsMerged::class);
+    });
+
+    it('leaves the transaction around it usable when it stops', function () {
+        [$keep, $other] = storedCustomers();
+        Invoice::create(['customer_id' => $other->id]);
+        DB::transaction(function () use ($keep, $other) {
+            Tag::create(['name' => 'before']);
+            expect(fn () => Reconcile::merge($keep, $other)->apply())->toThrow(MergeBlocked::class);
+            Tag::create(['name' => 'after']);
+        });
+        expect(Tag::query()->pluck('name')->all())->toBe(['before', 'after'])->and($other->fresh()->trashed())->toBeFalse();
+    });
+
+    it('writes related rows over the connection of the records, also when their model names it another way', function (bool $rowByRow, bool $fail) {
+        $file = tempnam(sys_get_temp_dir(), 'reconcile');
+        config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => $file, 'foreign_key_constraints' => true, 'busy_timeout' => 100]);
+        $migration = dirname(__DIR__, 2).'/database/migrations/2026_12_14_000000_create_fixture_tables.php';
+        DB::usingConnection('second', fn () => (require $migration)->up());
+        Customer::resolveRelationUsing('fixedInvoices', fn (Customer $customer) => new HasMany(
+            (new Invoice)->setConnection('second')->newQuery(), $customer, 'invoices.customer_id', 'id',
+        ));
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('fixedInvoices', rowByRow: $rowByRow);
+        $name = method_exists(Connection::class, 'getDirectPdo') ? 'second::direct' : 'second::write';
+        [$keep, $other] = array_map(fn (string $value): Customer => tap((new Customer)->setConnection($name)->fill(['name' => $value, 'phone' => $value === 'b' ? '06' : null]))->save(), ['a', 'b']);
+        DB::connection('second')->table('invoices')->insert(['customer_id' => $other->id]);
+        $fail ? Customer::deleting(fn () => throw new RuntimeException('boom')) : null;
+
+        try {
+            $fail
+                ? expect(fn () => Reconcile::merge($keep, $other)->apply())->toThrow(RuntimeException::class, 'boom')
+                : Reconcile::merge($keep, $other)->apply();
+            expect(DB::connection('second')->table('invoices')->pluck('customer_id')->all())->toBe([$fail ? $other->id : $keep->id]);
+        } finally {
+            unlink($file);
+        }
+    })->with(['in bulk' => [false], 'row by row' => [true]])->with(['done' => [false], 'rolled back' => [true]]);
+});
+
+describe('what comes out', function () {
+    it('leaves the records it was given as they were', function () {
+        [$keep, $other] = storedCustomers(other: ['phone' => '06', 'email' => 'a@x.nl']);
+        $before = [$keep->getAttributes(), $other->getAttributes(), $keep->getRawOriginal(), $other->getRawOriginal()];
+        Reconcile::merge($keep, $other)->apply();
+        expect([$keep->getAttributes(), $other->getAttributes(), $keep->getRawOriginal(), $other->getRawOriginal()])->toBe($before)
+            ->and($other->exists)->toBeTrue()->and($other->trashed())->toBeFalse();
+    });
+
+    it('fires RecordsMerged with both records as they are after the merge', function (Closure $make, Closure $check) {
+        $events = [];
+        Event::listen(RecordsMerged::class, function (RecordsMerged $event) use (&$events) {
+            $events[] = $event;
+        });
+        [$keep, $other] = $make();
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($events)->toHaveCount(1)->and($events[0]->result)->toBe($result)
+            ->and($events[0]->kept->getAttributes())->toBe($keep->fresh()->getAttributes())
+            ->and($events[0]->kept->isDirty())->toBeFalse()->and($events[0]->retired->getKey())->toBe($other->getKey());
+        $check($events[0]->retired, $other);
+    })->with([
+        'soft-deleted' => [
+            fn () => storedCustomers(other: ['phone' => '06', 'email' => 'a@x.nl']),
+            fn (Customer $retired, Customer $other) => expect($retired->getAttributes())->toBe($other->fresh()->getAttributes())->and($retired->trashed())->toBeTrue(),
+        ],
+        'marked' => [
+            fn () => twoMembers(other: ['code' => 'x']),
+            fn (Member $retired, Member $other) => expect($retired->getAttributes())->toBe($other->fresh()->getAttributes())->and($retired->merged_into_id)->not->toBeNull(),
+        ],
+        'deleted' => [
+            fn () => twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete), other: ['code' => 'x']),
+            fn (Member $retired, Member $other) => expect($retired->exists)->toBeFalse()->and([$retired->name, $retired->code])->toBe(['b', null])->and($other->fresh())->toBeNull(),
+        ],
+    ]);
+
+    it('reports the kept record as the events of its rows left it', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true), other: ['phone' => '06']);
+        $other->orders()->create(['status' => 'open']);
+        Order::saved(fn (Order $order) => Customer::query()->whereKey($order->customer_id)->update(['phone' => '07']));
+        $kept = null;
+        Event::listen(RecordsMerged::class, function (RecordsMerged $event) use (&$kept) {
+            $kept = $event->kept;
+        });
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($kept->phone)->toBe('07')->and($result->fieldsWritten)->toBe(['phone' => ['from' => null, 'to' => '07']]);
+    });
+
+    it('gives the model events of the other record what is stored by then', function () {
+        [$keep, $other] = storedCustomers(other: ['email' => 'a@x.nl']);
+        $seen = null;
+        Customer::deleting(function (Customer $customer) use (&$seen) {
+            $seen = $customer->email;
+            $customer->nickname = 'gone';
+            $customer->saveQuietly();
+        });
+        Reconcile::merge($keep, $other)->apply();
+        $retired = DB::table('customers')->find($other->id);
+        expect($seen)->toBeNull()->and([$retired->email, $retired->nickname, $retired->deleted_at !== null])->toBe([null, 'gone', true])
+            ->and(DB::table('customers')->find($keep->id)->email)->toBe('a@x.nl');
+    });
+
+    it('touches a record that is marked', function () {
+        $this->travelTo('2026-01-01 10:00:00');
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id'));
+        $this->travelTo('2026-02-02 10:00:00');
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect((array) DB::table('customers')->find($other->id))->toMatchArray(['merged_into_id' => $keep->id, 'updated_at' => '2026-02-02 10:00:00', 'deleted_at' => null])
+            ->and($result->retired)->toBe(Retire::Mark);
+    });
+
+    it('turns the result into a plain array', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders')->relation('addresses', ['line_1'], Shared::Delete)->relation('profile'), other: ['email' => 'a@x.nl']);
+        [$one, $two] = $other->orders()->createMany([['status' => 'a'], ['status' => 'b']])->all();
+        $addresses = array_map(fn (Customer $customer): Address => $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']), [$keep, $other]);
+        $profiles = array_map(fn (Customer $customer): Profile => $customer->profile()->create(['bio' => 'x']), [$keep, $other]);
+        $result = Reconcile::merge($keep, $other)->pick("orders[{$two->id}]", Choice::Leave)->apply();
+        expect($result->toArray())->toBe([
+            'class' => Customer::class,
+            'keptKey' => $keep->id,
+            'retiredKey' => $other->id,
+            'fieldsWritten' => ['email' => ['from' => null, 'to' => 'a@x.nl']],
+            'uniqueValuesMoved' => ['email' => 'a@x.nl'],
+            'moved' => ['orders' => [(string) $one->id], 'addresses' => [], 'profile' => []],
+            'leftBehind' => ['orders' => [['key' => (string) $two->id, 'reason' => 'picked']], 'addresses' => [], 'profile' => [['key' => (string) $profiles[1]->id, 'reason' => 'paired']]],
+            'deleted' => ['orders' => [], 'addresses' => [(string) $addresses[1]->id], 'profile' => []],
+            'retired' => 'soft_delete',
+        ]);
+    });
+});
+
+describe('relations on another database', function () {
+    it('refuses to merge over one, and still compares', function (Closure $relate) {
+        config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
+        Schema::connection('second')->create('invoices', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('customer_id');
+        });
+        Schema::connection('second')->create('customer_tag', function (Blueprint $table) {
+            $table->unsignedBigInteger('customer_id');
+            $table->unsignedBigInteger('tag_id');
+        });
+        Customer::resolveRelationUsing('remote', $relate);
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('remote'));
+        expect(fn () => Reconcile::merge($keep, $other))->toThrow(function (CannotMerge $e) use ($keep, $other) {
+            expect($e->getMessage())->toContain(Customer::class." {$keep->id}", Customer::class." {$other->id}", 'remote', 'second');
+        })->and(Reconcile::diff($keep, $other))->toBeInstanceOf(ChangeSet::class);
+    })->with([
+        'has-many' => [fn (Customer $customer) => new HasMany((new Invoice)->setConnection('second')->newQuery(), $customer, 'invoices.customer_id', 'id')],
+        'belongs-to-many' => [fn (Customer $customer) => new BelongsToMany(
+            (new Tag)->setConnection('second')->newQuery(), $customer, 'customer_tag', 'customer_id', 'tag_id', 'id', 'id', 'remote',
+        )],
+    ]);
+});

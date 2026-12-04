@@ -104,7 +104,6 @@ final readonly class LinkInspector
 
         return $position !== false
             && $link['foreign_columns'][$position] === $model->getKeyName()
-            && $this->schema->isSameConnection($model, $place['related'])
             && $this->isSameTable($place['table'], $link['table'], $model);
     }
 

@@ -17,7 +17,9 @@ use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Eloquent\Shared;
 use IonDonos\Reconcile\Exceptions\CannotMerge;
 use IonDonos\Reconcile\Facades\Reconcile;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Address;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Badge;
+use IonDonos\Reconcile\Tests\Fixtures\Models\CastTag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Comment;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Game;
@@ -25,6 +27,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Invoice;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Label;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Profile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Seat;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
@@ -49,23 +52,6 @@ function conflictsIn(MergePreview $preview): array
 function notesIn(MergePreview $preview): array
 {
     return array_map(fn (Note $note): string => "{$note->table}.{$note->column}", $preview->notes);
-}
-
-/**
- * Two members, where every link to them that a test doesn't name is ignored.
- *
- * @param  array<string, mixed>  $keep
- * @param  array<string, mixed>  $other
- * @return array{Member, Member}
- */
-function twoMembers(?Closure $configure = null, array $keep = [], array $other = []): array
-{
-    Member::$configure = function (Reconciliation $r) use ($configure): void {
-        $r->retire(Retire::Mark, 'merged_into_id');
-        $configure === null ? null : $configure($r);
-    };
-
-    return [Member::create(['name' => 'a', ...$keep]), Member::create(['name' => 'b', ...$other])];
 }
 
 /**
@@ -95,23 +81,6 @@ function vendorFamily(Closure $configure): array
     Vendor::$configure = fn (Reconciliation $r) => $configure($r->retire(Retire::Mark, 'merged_into_id'));
 
     return [Vendor::create(vendorRow()), Vendor::create(vendorRow())];
-}
-
-/**
- * Two vendors on a connection whose tables start with px_, and a table that points at them without that prefix.
- *
- * @return array{Vendor, Vendor}
- */
-function prefixedVendors(Closure $configure): array
-{
-    config()->set('database.connections.prefixed', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => 'px_', 'foreign_key_constraints' => true]);
-    $migration = dirname(__DIR__, 2).'/database/migrations/2026_12_14_000000_create_fixture_tables.php';
-    DB::usingConnection('prefixed', fn () => (require $migration)->up());
-    DB::connection('prefixed')->statement('create table vendor_files (id integer primary key, vendor_id integer references px_vendors (id) on delete cascade)');
-    Vendor::$configure = $configure;
-    $vendor = fn (): Vendor => tap((new Vendor)->setConnection('prefixed')->fill(vendorRow()))->save();
-
-    return [$vendor(), $vendor()];
 }
 
 describe('unknown links', function () {
@@ -209,20 +178,6 @@ describe('unknown links', function () {
         [$keep, $other] = twoMembers();
         DB::table('member_logs')->insert(['member_id' => $other->id]);
         expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['unknown_link member_logs(member_id) 1']);
-    });
-
-    it('does not take a table of another connection for the one that holds the link', function () {
-        config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
-        Schema::connection('second')->create('invoices', function (Blueprint $table) {
-            $table->id();
-            $table->unsignedBigInteger('customer_id');
-        });
-        Customer::resolveRelationUsing('remoteInvoices', fn (Customer $customer) => new HasMany(
-            (new Invoice)->setConnection('second')->newQuery(), $customer, 'invoices.customer_id', 'id',
-        ));
-        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('remoteInvoices'));
-        Invoice::create(['customer_id' => $other->id]);
-        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['unknown_link invoices(customer_id) 1']);
     });
 
     it('takes a relation on the same connection under another name for what it is', function () {
@@ -542,18 +497,6 @@ describe('links to itself', function () {
         ['the key of the kept record', []],
     ]);
 
-    it('does not take a record of another database for the kept one', function () {
-        config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
-        DB::connection('second')->statement('create table members (id integer primary key, name varchar, referrer_id integer)');
-        Member::resolveRelationUsing('remoteReferrals', fn (Member $member) => new HasMany(
-            (new Member)->setConnection('second')->newQuery(), $member, 'members.referrer_id', 'id',
-        ));
-        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('remoteReferrals'));
-        DB::connection('second')->table('members')->insert(['id' => $keep->id, 'name' => 'x', 'referrer_id' => $other->id]);
-        $preview = Reconcile::merge($keep, $other)->preview();
-        expect($preview->moving['remoteReferrals'])->toBe([(string) $keep->id])->and(conflictsIn($preview))->toBe([]);
-    });
-
     it('sees only the named side of a pivot between a model and itself', function () {
         [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('friends'));
         Member::create(['name' => 'c'])->friends()->attach($other);
@@ -606,19 +549,14 @@ describe('links to itself that have no foreign key', function () {
         'another type, kept' => [Customer::class, Vendor::class, Choice::Keep, []],
     ]);
 
-    it('is not misled by a relation to another table or database that has a column of that name', function (Closure $related) {
+    it('is not misled by a relation to another table that has a column of that name', function () {
         [$keep, $other] = vendorFamily(fn (Reconciliation $r) => $r->relation('elsewhere'));
         Schema::table('vendor_notes', fn (Blueprint $table) => $table->unsignedBigInteger('parent_id')->nullable());
-        config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
-        DB::connection('second')->statement('create table vendors (id integer primary key, parent_id integer)');
-        Vendor::resolveRelationUsing('elsewhere', fn (Vendor $vendor) => new HasMany($related()->newQuery(), $vendor, $related()->getTable().'.parent_id', 'id'));
+        Vendor::resolveRelationUsing('elsewhere', fn (Vendor $vendor) => $vendor->hasMany(VendorNote::class, 'parent_id'));
         $other->update(['parent_id' => $keep->id]);
         $preview = Reconcile::merge($keep, $other)->preview();
         expect($preview->fieldChoices['parent_id'])->toBe('take')->and(conflictsIn($preview))->toBe([]);
-    })->with([
-        'another table' => [fn () => new VendorNote],
-        'another database' => [fn () => (new Vendor)->setConnection('second')],
-    ]);
+    });
 
     it('does not take the column of a pivot for one of its own with the same name', function () {
         Schema::table('members', fn (Blueprint $table) => $table->unsignedBigInteger('member_id')->nullable());
@@ -663,6 +601,16 @@ describe('unique clashes on moving rows', function () {
             ->and($preview->conflicts[0]->detail)->toContain("addresses[{$one->id}]", "addresses[{$two->id}]", 'line_1')->not->toContain('Main')
             ->and(conflictsIn($left->preview()))->toBe(['unique_clash addresses(customer_id,line_1) 1'])
             ->and(conflictsIn($left->pick("addresses[{$two->id}]", Choice::Leave)->preview()))->toBe([]);
+    });
+
+    it('names a row by its primary key when the relation pairs on columns, because its path holds what is in them', function () {
+        Schema::table('addresses', fn (Blueprint $table) => $table->unique(['customer_id', 'city']));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('addresses', pairOn: ['line_1']));
+        $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+        $row = $other->addresses()->create(['line_1' => 'Main 2', 'city' => 'x']);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect(conflictsIn($preview))->toBe(['unique_clash addresses(customer_id,city) 1'])
+            ->and($preview->conflicts[0]->detail)->toContain("row {$row->id} of addresses")->not->toContain('Main');
     });
 
     it('sees the rows of the kept record that a scope or a soft delete hides', function (array $hidden) {
@@ -786,25 +734,21 @@ describe('unique clashes on moving rows', function () {
         expect(conflictsIn($preview))->toBe(array_fill(0, 2, 'unique_clash games(home_id,away_id,played_on) 1'));
     });
 
-    it('is not misled by a relation elsewhere whose column has the same name', function (Closure $relate) {
+    it('is not misled by a relation to another table whose column has the same name', function () {
         Schema::create('replays', function (Blueprint $table) {
             $table->id();
             $table->foreignId('away_id')->constrained('members');
         });
-        config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
-        DB::connection('second')->statement('create table games (id integer primary key, away_id integer)');
-        Member::resolveRelationUsing('elsewhere', fn (Member $member) => new HasMany($relate()->newQuery(), $member, $relate()->getTable().'.away_id', 'id'));
+        $replay = (new Game)->setTable('replays');
+        Member::resolveRelationUsing('elsewhere', fn (Member $member) => new HasMany($replay->newQuery(), $member, 'replays.away_id', 'id'));
         [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('homeGames')->relation('elsewhere')->ignoreLink('games', 'away_id'));
-        $relate()->newQuery()->insert(['away_id' => $other->id]);
+        $replay->newQuery()->insert(['away_id' => $other->id]);
         // Only home_id moves, so these end up as kept against other and kept against kept.
         Game::create(['home_id' => $keep->id, 'away_id' => $other->id, 'played_on' => '2026-01-01']);
         Game::create(['home_id' => $other->id, 'away_id' => $keep->id, 'played_on' => '2026-01-01']);
         $preview = Reconcile::merge($keep, $other)->preview();
         expect($preview->moving['elsewhere'])->toHaveCount(1)->and(conflictsIn($preview))->toBe([]);
-    })->with([
-        'another table' => [fn () => (new Game)->setTable('replays')],
-        'another connection' => [fn () => (new Game)->setConnection('second')],
-    ]);
+    });
 
     it('lets a morph link move along only for rows of its own type', function (string $type, array $conflicts) {
         Schema::table('comments', function (Blueprint $table) {
@@ -1169,12 +1113,13 @@ describe('deleting one of the two records as a related row', function () {
         $keep->update(['referrer_id' => $other->id]);
         // Pairs with the kept record by name, as a row of the other one.
         Member::create(['name' => 'a', 'referrer_id' => $keep->id]);
+        $row = $path === 'referral' ? $path : "row {$keep->id} of referrals";
         $merge = Reconcile::merge($keep, $other);
         $merge = $pick ? $merge->pick($path, Choice::Delete) : $merge;
         $preview = $merge->preview();
         expect($preview->paired[explode('[', $path)[0]][0]['choice'])->toBe('delete')
             ->and(conflictsIn($preview))->toBe(['self_link members(referrer_id) 1'])
-            ->and($preview->conflicts[0]->detail)->toContain($path, Member::class." {$keep->id}", 'kept')
+            ->and($preview->conflicts[0]->detail)->toContain($row, Member::class." {$keep->id}", 'kept')
             ->and(conflictsIn($merge->pick($path, Choice::Leave)->preview()))->toBe([]);
     })->with([
         'has-many' => [fn (Reconciliation $r, Shared $shared) => $r->relation('referrals', pairOn: ['name'], shared: $shared), 'referrals[a]'],
@@ -1189,7 +1134,7 @@ describe('deleting one of the two records as a related row', function () {
         $merge = $pick ? $merge->pick('referrals[b]', Choice::Delete) : $merge;
         $preview = $merge->preview();
         expect(conflictsIn($preview))->toBe(['self_link members(referrer_id) 1'])
-            ->and($preview->conflicts[0]->detail)->toContain('referrals[b]', Member::class." {$other->id}", 'retired')
+            ->and($preview->conflicts[0]->detail)->toContain("row {$other->id} of referrals", Member::class." {$other->id}", 'retired')->not->toContain('[b]')
             ->and(conflictsIn($merge->pick('referrals[b]', Choice::Leave)->preview()))->toBe([]);
     })->with(['from a pick' => [true], 'from the relation' => [false]]);
 
@@ -1202,6 +1147,95 @@ describe('deleting one of the two records as a related row', function () {
         }
         $preview = Reconcile::merge($keep, $other)->preview();
         expect([count($preview->paired['referrals']), count($preview->paired['friends'])])->toBe([1, 2])->and(conflictsIn($preview))->toBe([]);
+    });
+});
+
+describe('two relations over one table', function () {
+    it('stops when both hold the same rows and the picks for them differ', function () {
+        Customer::resolveRelationUsing('allOrders', fn (Customer $customer) => $customer->hasMany(Order::class));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('orders')->relation('allOrders'));
+        [$one, $two] = $other->orders()->createMany([['status' => 'a'], ['status' => 'b']])->all();
+        $merge = Reconcile::merge($keep, $other);
+        $differs = $merge->pick("orders[{$one->id}]", Choice::Leave);
+        $preview = $differs->preview();
+        expect(conflictsIn($merge->preview()))->toBe([])
+            ->and(conflictsIn($preview))->toBe(['relations_disagree orders(customer_id) 1'])
+            ->and($preview->conflicts[0]->detail)->toContain('orders and allOrders', Customer::class." {$other->id}")
+            ->and(conflictsIn($differs->pick("allOrders[{$two->id}]", Choice::Leave)->preview()))->toBe(['relations_disagree orders(customer_id) 2'])
+            ->and(conflictsIn($differs->pick("allOrders[{$one->id}]", Choice::Leave)->preview()))->toBe([]);
+    });
+
+    it('compares what happens to a row, not what it is called', function () {
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('profile')->relation('profiles'));
+        Customer::resolveRelationUsing('profiles', fn (Customer $customer) => $customer->hasMany(Profile::class));
+        Schema::drop('profiles');
+        Schema::create('profiles', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('customer_id')->constrained();
+            $table->text('bio')->nullable();
+        });
+        [, $row] = [$keep->profile()->create(['bio' => 'x']), $other->profile()->create(['bio' => 'y'])];
+        $merge = Reconcile::merge($keep, $other);
+        expect(conflictsIn($merge->preview()))->toBe(['relations_disagree profiles(customer_id) 1'])
+            ->and(conflictsIn($merge->pick("profiles[{$row->id}]", Choice::Leave)->preview()))->toBe([]);
+    });
+
+    it('stops when the rows have another key in each, unless they all move', function () {
+        Schema::table('customer_tag', fn (Blueprint $table) => $table->integer('id')->nullable());
+        Customer::resolveRelationUsing('tagLinks', fn (Customer $customer) => $customer->hasMany(CastTag::class));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('tagLinks')->relation('tags'));
+        [$one, $two] = [Tag::create(['name' => 'x']), Tag::create(['name' => 'y'])];
+        DB::table('customer_tag')->insert([['id' => 1, 'customer_id' => $other->id, 'tag_id' => $one->id], ['id' => 2, 'customer_id' => $other->id, 'tag_id' => $two->id]]);
+        $merge = Reconcile::merge($keep, $other);
+        expect(conflictsIn($merge->preview()))->toBe([])
+            ->and(conflictsIn($merge->pick('tagLinks[1]', Choice::Leave)->pick("tags[{$one->id}]", Choice::Leave)->preview()))->toBe(['relations_disagree customer_tag(customer_id) 2']);
+    });
+
+    it('does not take a key of one pivot for a key of another', function () {
+        Schema::table('customer_tag', fn (Blueprint $table) => $table->foreignId('label_id')->nullable()->constrained());
+        Customer::resolveRelationUsing('tagLabels', fn (Customer $customer) => $customer->belongsToMany(Label::class, 'customer_tag'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('tags')->relation('tagLabels'));
+        foreach (['x', 'y'] as $name) {
+            [Tag::create(['name' => $name]), Label::create(['name' => $name])];
+        }
+        DB::table('customer_tag')->insert([['customer_id' => $other->id, 'tag_id' => 1, 'label_id' => 2], ['customer_id' => $other->id, 'tag_id' => 2, 'label_id' => 1]]);
+        $merge = Reconcile::merge($keep, $other);
+        // Both picks say 1, and each is about the other row.
+        expect(conflictsIn($merge->preview()))->toBe([])
+            ->and(conflictsIn($merge->pick('tags[1]', Choice::Leave)->pick('tagLabels[1]', Choice::Leave)->preview()))->toBe(['relations_disagree customer_tag(customer_id) 2']);
+    });
+
+    it('stops when a row stays by one of its links and is deleted by the other', function (Choice $billed, array $conflicts) {
+        Schema::table('addresses', fn (Blueprint $table) => $table->foreignId('billed_id')->nullable()->constrained('customers'));
+        Customer::resolveRelationUsing('billed', fn (Customer $customer) => $customer->hasMany(Address::class, 'billed_id'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('addresses', pairOn: ['line_1'], shared: Shared::Delete)->relation('billed'));
+        $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+        $row = $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'x', 'billed_id' => $other->id]);
+        $merge = Reconcile::merge($keep, $other)->pick("billed[{$row->id}]", $billed);
+        expect(conflictsIn($merge->preview()))->toBe($conflicts)
+            ->and(conflictsIn($merge->pick('addresses[Main 1]', Choice::Leave)->preview()))->toBe([]);
+    })->with([
+        'stays' => [Choice::Leave, ['relations_disagree addresses(customer_id,billed_id) 1']],
+        'moves first' => [Choice::Take, []],
+    ]);
+
+    it('does not compare rows of two tables, or two rows of a pivot', function () {
+        Customer::resolveRelationUsing('givenTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class, 'customer_tag', 'giver_id'));
+        Schema::table('customer_tag', fn (Blueprint $table) => $table->foreignId('giver_id')->nullable()->constrained('customers'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('orders')->relation('addresses')
+            ->relation('tags', shared: Shared::Delete)->relation('givenTags'));
+        DB::table('orders')->insert(['id' => 5, 'customer_id' => $other->id, 'status' => 'a']);
+        DB::table('addresses')->insert(['id' => 5, 'customer_id' => $other->id, 'line_1' => 'a', 'city' => 'x']);
+        $tag = Tag::create(['name' => 'x']);
+        $third = Customer::create(['name' => 'c']);
+        // The tag the other record has and the tag it gave are two rows.
+        DB::table('customer_tag')->insert([
+            ['customer_id' => $keep->id, 'tag_id' => $tag->id, 'giver_id' => null],
+            ['customer_id' => $other->id, 'tag_id' => $tag->id, 'giver_id' => null],
+            ['customer_id' => $third->id, 'tag_id' => $tag->id, 'giver_id' => $other->id],
+        ]);
+        $merge = Reconcile::merge($keep, $other)->pick('orders[5]', Choice::Leave)->pick("givenTags[{$tag->id}]", Choice::Leave);
+        expect($merge->choice("tags[{$tag->id}]"))->toBe(Choice::Delete)->and(conflictsIn($merge->preview()))->toBe([]);
     });
 });
 

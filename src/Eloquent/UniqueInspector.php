@@ -94,8 +94,7 @@ final readonly class UniqueInspector
     {
         $connection = $this->schema->connectionName($place['related']);
 
-        return array_values(array_filter($places, fn (array $along): bool => $this->schema->isSameConnection($along['related'], $place['related'])
-            && $this->schema->isSameTable($connection, $along['table'], $place['table'])));
+        return array_values(array_filter($places, fn (array $along): bool => $this->schema->isSameTable($connection, $along['table'], $place['table'])));
     }
 
     /**
@@ -151,13 +150,13 @@ final readonly class UniqueInspector
      */
     private function clash(array $place, string $relation, array $index, array $rows, Model $keep): Conflict
     {
-        $paths = array_map(fn (RelatedRow $row): string => $row->path, array_slice($rows, 0, self::NAMED_ROWS));
+        $names = array_map(fn (RelatedRow $row): string => $row->name(), array_slice($rows, 0, self::NAMED_ROWS));
         $rest = array_values(array_diff($index['columns'], [$place['column'], $place['type']]));
 
         return new Conflict(ConflictKind::UniqueClash, $place['table'], $index['columns'], count($rows), sprintf(
             '%s %s already has a row in %s that is the same in the unique index %s on %s, for %d of the rows that %s would move: %s%s. Leave them behind%s.',
             $keep::class, ModelDescriber::keyOf($keep), $place['table'], $index['name'], implode(', ', $index['columns']), count($rows), $relation,
-            implode(', ', $paths), count($rows) > self::NAMED_ROWS ? ' and more' : '',
+            implode(', ', $names), count($rows) > self::NAMED_ROWS ? ' and more' : '',
             $rest === [] || $place['isPivot'] ? '' : sprintf(', or pair the relation on %s', implode(', ', $rest)),
         ));
     }

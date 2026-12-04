@@ -29,7 +29,7 @@ final readonly class SelfLinkInspector
     {
         $places = array_filter(
             array_map(fn (RelationSettings $relation): array => RelationLists::place($other, $relation->name), $settings->relations()),
-            fn (array $place): bool => $this->schema->isSameConnection($keep, $place['related']) && $this->schema->isTableOf($keep, $place['related']->getTable()),
+            fn (array $place): bool => $this->schema->isTableOf($keep, $place['related']->getTable()),
         );
 
         return [
@@ -161,7 +161,7 @@ final readonly class SelfLinkInspector
 
             if ($target !== null) {
                 $conflicts[] = new Conflict(ConflictKind::SelfLink, $place['table'], [$place['column']], 1, sprintf(
-                    'Moving %s would make %s %s point at %s. Let that row stay.', $row->path, $keep::class, ModelDescriber::keyOf($keep), $target,
+                    'Moving %s would make %s %s point at %s. Let that row stay.', $row->name(), $keep::class, ModelDescriber::keyOf($keep), $target,
                 ));
             }
         }
@@ -190,7 +190,7 @@ final readonly class SelfLinkInspector
             foreach (['the kept record' => $keep, self::RETIRED => $other] as $role => $record) {
                 if ($row->storedKey() === (string) ModelDescriber::keyOf($record)) {
                     $conflicts[] = new Conflict(ConflictKind::SelfLink, $place['table'], [$place['column']], 1, sprintf(
-                        'Deleting %s would delete %s %s, %s. Pick leave there.', $row->path, $record::class, ModelDescriber::keyOf($record), $role,
+                        'Deleting %s would delete %s %s, %s. Pick leave there.', $row->name(), $record::class, ModelDescriber::keyOf($record), $role,
                     ));
                 }
             }

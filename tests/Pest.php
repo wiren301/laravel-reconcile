@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Support\Facades\DB;
 use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\ChangeSet;
 use IonDonos\Reconcile\Core\Diff;
@@ -8,10 +9,14 @@ use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\Shape;
 use IonDonos\Reconcile\Core\Snapshot;
+use IonDonos\Reconcile\Eloquent\Reconciliation;
+use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
 use IonDonos\Reconcile\Tests\TestCase;
 
@@ -134,4 +139,38 @@ function vendorRow(?string $name = null, ?string $slug = null, ?string $email = 
         'email' => $email,
         'region' => $region,
     ];
+}
+
+/**
+ * Two members, where every link to them that a test doesn't name is ignored.
+ *
+ * @param  array<string, mixed>  $keep
+ * @param  array<string, mixed>  $other
+ * @return array{Member, Member}
+ */
+function twoMembers(?Closure $configure = null, array $keep = [], array $other = []): array
+{
+    Member::$configure = function (Reconciliation $r) use ($configure): void {
+        $r->retire(Retire::Mark, 'merged_into_id');
+        $configure === null ? null : $configure($r);
+    };
+
+    return [Member::create(['name' => 'a', ...$keep]), Member::create(['name' => 'b', ...$other])];
+}
+
+/**
+ * Two vendors on a connection whose tables start with px_, and a table that points at them without that prefix.
+ *
+ * @return array{Vendor, Vendor}
+ */
+function prefixedVendors(Closure $configure): array
+{
+    config()->set('database.connections.prefixed', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => 'px_', 'foreign_key_constraints' => true]);
+    $migration = __DIR__.'/database/migrations/2026_12_14_000000_create_fixture_tables.php';
+    DB::usingConnection('prefixed', fn () => (require $migration)->up());
+    DB::connection('prefixed')->statement('create table vendor_files (id integer primary key, vendor_id integer references px_vendors (id) on delete cascade)');
+    Vendor::$configure = $configure;
+    $vendor = fn (): Vendor => tap((new Vendor)->setConnection('prefixed')->fill(vendorRow()))->save();
+
+    return [$vendor(), $vendor()];
 }

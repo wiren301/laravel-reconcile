@@ -94,11 +94,6 @@ final class SchemaCache
         return $model->getConnectionName() ?? $this->database->getDefaultConnection();
     }
 
-    public function isSameConnection(Model $a, Model $b): bool
-    {
-        return ConnectionName::withoutSuffix($this->connectionName($a)) === ConnectionName::withoutSuffix($this->connectionName($b));
-    }
-
     /**
      * @return list<ForeignKey>
      */

@@ -10,7 +10,7 @@ final readonly class Conflict
     /**
      * @param  list<string>  $columns
      * @param  int  $count  how many rows it is about
-     * @param  string  $detail  never holds the value of a field, except where a path is made of one
+     * @param  string  $detail  never holds the value of a field, because it ends up in the message of MergeBlocked
      */
     public function __construct(
         public ConflictKind $kind,

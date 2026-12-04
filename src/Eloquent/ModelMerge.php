@@ -165,24 +165,20 @@ final readonly class ModelMerge
 
         $relations = array_filter($this->plan->keep->shape->fields, fn (Field $field): bool => $field->shape !== null);
         $moving = $staying = $paired = array_fill_keys(array_map(fn (Field $field): string => $field->name, $relations), []);
-        $movingRows = $stayingRows = $deletingRows = [];
+        [$movingRows, $stayingRows, $deletingRows] = $this->sortedRows();
 
         foreach ($this->rows as $row) {
-            $choice = $this->choice($row->path);
-
             if ($row->kept !== null) {
-                $paired[$row->relation][] = ['key' => $row->key, 'choice' => $choice->value, 'changes' => new ChangeSet($inside[$row->path] ?? [])];
+                $paired[$row->relation][] = ['key' => $row->key, 'choice' => $this->choice($row->path)->value, 'changes' => new ChangeSet($inside[$row->path] ?? [])];
             }
+        }
 
-            if ($choice === Choice::Take) {
-                $moving[$row->relation][] = $row->key;
-                $movingRows[] = $row;
-            } elseif ($choice !== Choice::Delete) {
-                $staying[$row->relation][] = ['key' => $row->key, 'reason' => $row->kept === null ? 'picked' : 'paired'];
-                $stayingRows[] = $row;
-            } else {
-                $deletingRows[] = $row;
-            }
+        foreach ($movingRows as $row) {
+            $moving[$row->relation][] = $row->key;
+        }
+
+        foreach ($stayingRows as $row) {
+            $staying[$row->relation][] = ['key' => $row->key, 'reason' => $row->reason()];
         }
 
         $taken = array_keys($fieldChoices, Choice::Take->value, true);
@@ -190,6 +186,7 @@ final readonly class ModelMerge
         $linkInspector = $container->make(LinkInspector::class);
         $links = $linkInspector->inspect($this->keep, $this->other, $this->settings, $stayingRows, $deletingRows, $taken);
         $selfLinks = $container->make(SelfLinkInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken);
+        $overlaps = $container->make(OverlapInspector::class)->inspect($this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
         $uniques = $container->make(UniqueInspector::class)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
         return new MergePreview(
@@ -198,10 +195,20 @@ final readonly class ModelMerge
             $moving,
             $staying,
             $paired,
-            [...$links['conflicts'], ...$selfLinks, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, array_keys($uniques['moves']))],
+            [...$links['conflicts'], ...$selfLinks, ...$overlaps, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, array_keys($uniques['moves']))],
             $links['notes'],
             $uniques['moves'],
         );
+    }
+
+    /**
+     * Writes the merge, in one transaction. Stops with an exception and leaves everything as it was when one of the
+     * records or their related rows changed since the plan was made, and when the preview is blocked.
+     */
+    public function apply(): MergeResult
+    {
+        return Container::getInstance()->make(ModelMergeWriter::class)
+            ->write($this->keep, self::key($this->keep), self::key($this->other), $this->settings, $this->check(...));
     }
 
     /**
@@ -225,6 +232,58 @@ final readonly class ModelMerge
             'fingerprint' => $this->fingerprint,
             'picks' => $this->picks(),
         ];
+    }
+
+    /**
+     * Makes the plan again for the records as they are stored now.
+     */
+    private function check(Model $keep, Model $other): MergeWork
+    {
+        $container = Container::getInstance();
+        $now = self::between(
+            $keep,
+            $other,
+            $container->make(ModelDescriber::class),
+            $container->make(Sameness::class),
+            $container->make(PickPolicy::class),
+            $this->fingerprint,
+        )->withPicks($this->picks());
+        [$movingRows, $stayingRows, $deletingRows] = $now->sortedRows();
+        $moving = $staying = $deleting = array_fill_keys(array_keys($now->settings->relations()), []);
+
+        foreach ($movingRows as $row) {
+            $moving[$row->relation][] = $row->storedKey();
+        }
+
+        foreach ($stayingRows as $row) {
+            $staying[$row->relation][] = ['key' => $row->storedKey(), 'reason' => $row->reason()];
+        }
+
+        foreach ($deletingRows as $row) {
+            $deleting[$row->relation][] = $row->storedKey();
+        }
+
+        return new MergeWork($keep, self::key($keep), $other, self::key($other), $now->settings, $now->preview(), $moving, $staying, $deleting);
+    }
+
+    /**
+     * The rows that move, the ones that stay and the ones that are deleted.
+     *
+     * @return array{list<RelatedRow>, list<RelatedRow>, list<RelatedRow>}
+     */
+    private function sortedRows(): array
+    {
+        $moving = $staying = $deleting = [];
+
+        foreach ($this->rows as $row) {
+            match ($this->choice($row->path)) {
+                Choice::Take => $moving[] = $row,
+                Choice::Keep, Choice::Leave => $staying[] = $row,
+                Choice::Delete => $deleting[] = $row,
+            };
+        }
+
+        return [$moving, $staying, $deleting];
     }
 
     private static function between(Model $keep, Model $other, ModelDescriber $describer, Sameness $sameness, PickPolicy $policy, ?string $expected = null): self
@@ -288,10 +347,16 @@ final readonly class ModelMerge
         }
 
         foreach ($settings->relations() as $relation) {
-            $column = RelationLists::recordKeyName(RelationLists::resolve($keep, $relation->name));
+            $link = RelationLists::resolve($keep, $relation->name);
+            $column = RelationLists::recordKeyName($link);
+            $connection = self::connection($link->getRelated());
 
             if ($column !== $keep->getKeyName()) {
                 throw CannotMerge::linkedOnAnotherColumn($keep::class, $keys[0], $keys[1], $relation->name, $column);
+            }
+
+            if (ConnectionName::withoutSuffix($connection) !== ConnectionName::withoutSuffix(self::connection($keep))) {
+                throw CannotMerge::onAnotherConnection($keep::class, $keys[0], $keys[1], $relation->name, $connection);
             }
         }
     }

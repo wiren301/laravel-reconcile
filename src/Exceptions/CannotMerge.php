@@ -49,6 +49,21 @@ final class CannotMerge extends ReconcileException
         return self::because($class, $keepKey, $class, $otherKey, sprintf('the relation %s links on %s, and only rows that link on the primary key can move', $relation, $column));
     }
 
+    public static function onAnotherConnection(string $class, int|string $keepKey, int|string $otherKey, string $relation, string $connection): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('the rows of the relation %s are on another database connection (%s), and one transaction can\'t cover both', $relation, $connection));
+    }
+
+    public static function cancelled(string $class, int|string $keepKey, int|string $otherKey, string $cancelledClass, int|string $cancelledKey, string $action): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('a model event of %s %s cancelled its %s', $cancelledClass, $cancelledKey, $action));
+    }
+
+    public static function notMoved(string $class, int|string $keepKey, int|string $otherKey, string $relation): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('the rows of the relation %s were saved one by one, and not all of them point at the kept record now; a model event may have changed them', $relation));
+    }
+
     public static function notAModel(string $class): self
     {
         return new self(sprintf('Cannot merge %s: it is not a model class.', $class));

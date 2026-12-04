@@ -109,6 +109,22 @@ final readonly class RelatedRow
     }
 
     /**
+     * What a message calls the row. The path of a row that pairs on columns is made of the values in them.
+     */
+    public function name(): string
+    {
+        return $this->key === $this->storedKey() ? $this->path : sprintf('row %s of %s', $this->storedKey(), $this->relation);
+    }
+
+    /**
+     * Why a row that doesn't move is left behind.
+     */
+    public function reason(): string
+    {
+        return $this->kept === null ? 'picked' : 'paired';
+    }
+
+    /**
      * Whether deleting the row leaves it in its table, with its foreign key. A pivot row is deleted by query.
      */
     public function isSoftDeleted(): bool

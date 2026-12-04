@@ -1,0 +1,231 @@
+<?php
+
+namespace IonDonos\Reconcile\Eloquent;
+
+use Closure;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use IonDonos\Reconcile\Core\Choice;
+use IonDonos\Reconcile\Exceptions\CannotMerge;
+use IonDonos\Reconcile\Exceptions\MergeBlocked;
+
+/**
+ * Writes a merge in one transaction. Whatever stops it rolls all of it back.
+ */
+final readonly class ModelMergeWriter
+{
+    public function __construct(
+        private SchemaCache $schema,
+        private ModelDescriber $describer,
+        private OverlapInspector $overlaps,
+    ) {}
+
+    /**
+     * @param  Model  $model  of the class and on the connection of the two records
+     * @param  Closure(Model, Model): MergeWork  $check  checks the plan against the locked records, the kept one first
+     */
+    public function write(Model $model, int|string $keepKey, int|string $otherKey, Reconciliation $settings, Closure $check): MergeResult
+    {
+        $this->readSchema($model, $settings);
+
+        return $model->getConnection()->transaction(function () use ($model, $keepKey, $otherKey, $check): MergeResult {
+            $records = $this->read($model, $keepKey, $otherKey);
+
+            return $this->merge($check(
+                $records[$keepKey] ?? throw CannotMerge::notStored($model::class, $keepKey, $otherKey, 'kept'),
+                $records[$otherKey] ?? throw CannotMerge::notStored($model::class, $keepKey, $otherKey, 'other'),
+            ));
+        });
+    }
+
+    /**
+     * Everything the checks need to know of the tables, so that the records aren't locked while it is read.
+     */
+    private function readSchema(Model $model, Reconciliation $settings): void
+    {
+        $connection = $this->schema->connectionName($model);
+        $this->describer->shape($model::class);
+        $this->schema->columns($connection, $model->getTable());
+        $this->schema->indexes($connection, $model->getTable());
+        $this->schema->referencing($connection, $model->getTable());
+
+        foreach ($settings->relations() as $relation) {
+            $place = RelationLists::place($model, $relation->name);
+            $this->schema->indexes($this->schema->connectionName($place['related']), $place['table']);
+        }
+    }
+
+    /**
+     * The records that are there, by key, and locked. One query in key order: merges of the same two records, in either
+     * direction, wait for each other and can't deadlock.
+     *
+     * @return array<int|string, Model>
+     */
+    private function read(Model $model, int|string ...$keys): array
+    {
+        $records = [];
+
+        foreach ($model->newModelQuery()->whereIn($model->getKeyName(), $keys)->orderBy($model->getKeyName())->lockForUpdate()->get() as $record) {
+            $records[ModelDescriber::keyOf($record) ?? ''] = $record;
+        }
+
+        return $records;
+    }
+
+    /**
+     * The order matters: a unique value must be free before the kept record takes it, and the checks count on the fields
+     * being written before any row moves.
+     */
+    private function merge(MergeWork $work): MergeResult
+    {
+        if ($work->preview->isBlocked()) {
+            throw MergeBlocked::because($work->preview->conflicts);
+        }
+
+        $taken = array_keys($work->preview->fieldChoices, Choice::Take->value, true);
+        $before = $this->stored($work->keep, $taken);
+
+        if ($work->preview->uniqueMoves !== []) {
+            $this->query($work->other, $work->otherKey)->update(array_fill_keys(array_keys($work->preview->uniqueMoves), null));
+        }
+
+        if ($taken !== []) {
+            $this->writeFields($work, $this->stored($work->other, $taken));
+        }
+
+        $this->writeRows($work);
+        $deleted = $this->retire($work);
+        $records = $this->read($work->keep, $work->keepKey, $work->otherKey);
+        $kept = $records[$work->keepKey] ?? throw CannotMerge::notStored($work->keep::class, $work->keepKey, $work->otherKey, 'kept');
+        $after = $this->stored($kept, $taken);
+
+        $result = new MergeResult(
+            $work->keep::class,
+            $work->keepKey,
+            $work->otherKey,
+            // What is stored now: an event of the model can have changed a value on its way in.
+            array_map(fn (string $column): array => ['from' => $before[$column], 'to' => $after[$column]], array_combine($taken, $taken)),
+            $work->preview->uniqueMoves,
+            $work->moving,
+            $work->staying,
+            $work->deleting,
+            $work->settings->retirement() ?? Retire::SoftDelete,
+        );
+        $retired = $records[$work->otherKey] ?? $deleted;
+        $work->keep->getConnection()->afterCommit(fn () => RecordsMerged::dispatch($kept, $retired, $result));
+
+        return $result;
+    }
+
+    /**
+     * @param  array<string, mixed>  $values  as the other record stores them
+     */
+    private function writeFields(MergeWork $work, array $values): void
+    {
+        $keep = $work->keep;
+        $keep->setRawAttributes([...$keep->getAttributes(), ...$values]);
+
+        // A save leaves out a value that the model's cast takes for the old one, such as another moment in the same second.
+        $skipped = array_diff_key($values, $keep->getDirty());
+
+        if ($skipped !== []) {
+            $this->query($keep, $work->keepKey)->update($skipped);
+        }
+
+        if (! $keep->save()) {
+            throw $this->cancelled($work, $work->keepKey, 'save');
+        }
+    }
+
+    private function writeRows(MergeWork $work): void
+    {
+        $relations = $work->settings->relations();
+        // The first of two relations over the same link moves the rows, so the one that asks to save each goes first.
+        uasort($relations, fn (RelationSettings $a, RelationSettings $b): int => $b->rowByRow <=> $a->rowByRow);
+        $writers = $deleted = [];
+
+        foreach ($relations as $name => $relation) {
+            $writer = new RelatedRowWriter($work->other, $work->otherKey, $work->keepKey, $name);
+
+            if (! $this->isMoved($writer, $writers, $work->other)) {
+                $writer->move($work->moving[$name], $work->staying[$name] === [] && $work->deleting[$name] === [], $relation->rowByRow);
+            }
+
+            $writers[$name] = $writer;
+        }
+
+        foreach ($writers as $name => $writer) {
+            $keys = $work->deleting[$name];
+
+            foreach ($deleted as $earlier => $gone) {
+                if ($this->overlaps->isSameRow($writers[$earlier]->place, $writer->place, $work->other)) {
+                    $keys = array_values(array_diff($keys, $gone));
+                }
+            }
+
+            $writer->delete($keys);
+            $deleted[$name] = $keys;
+        }
+    }
+
+    /**
+     * @param  array<string, RelatedRowWriter>  $earlier
+     */
+    private function isMoved(RelatedRowWriter $writer, array $earlier, Model $record): bool
+    {
+        foreach ($earlier as $one) {
+            if ($this->overlaps->isSameLink($one->place, $writer->place, $record)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return Model the other record as it was last
+     */
+    private function retire(MergeWork $work): Model
+    {
+        // Read again, because events of the model get it: the copy in the plan still has the values that moved.
+        $other = $this->read($work->other, $work->otherKey)[$work->otherKey]
+            ?? throw CannotMerge::notStored($work->other::class, $work->keepKey, $work->otherKey, 'other');
+        $how = $work->settings->retirement();
+
+        if ($how === Retire::Mark) {
+            $this->query($other, $work->otherKey)->update([(string) $work->settings->markColumn() => $work->keepKey]);
+        } elseif (! ($how === Retire::Delete ? $other->forceDelete() : $other->delete())) {
+            throw $this->cancelled($work, $work->otherKey, 'delete');
+        }
+
+        return $other;
+    }
+
+    /**
+     * @return Builder<Model>
+     */
+    private function query(Model $record, int|string $key): Builder
+    {
+        return $record->newModelQuery()->where($record->getKeyName(), '=', $key);
+    }
+
+    /**
+     * @param  list<string>  $columns
+     * @return array<string, mixed>
+     */
+    private function stored(Model $record, array $columns): array
+    {
+        $values = [];
+
+        foreach ($columns as $column) {
+            $values[$column] = $record->getRawOriginal($column);
+        }
+
+        return $values;
+    }
+
+    private function cancelled(MergeWork $work, int|string $key, string $action): CannotMerge
+    {
+        return CannotMerge::cancelled($work->keep::class, $work->keepKey, $work->otherKey, $work->keep::class, $key, $action);
+    }
+}
