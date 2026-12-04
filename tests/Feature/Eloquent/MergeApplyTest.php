@@ -438,6 +438,44 @@ describe('what moves', function () {
     });
 });
 
+describe('two types of rows in one pivot', function () {
+    it('moves both', function (bool $rowByRow, Retire $retire) {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts', rowByRow: $rowByRow)->relation('videos', rowByRow: $rowByRow), $retire);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(topicables($keep))->toBe(['Post 1', 'Video 1', 'Video 2'])->and(topicables($other))->toBe([])
+            ->and($result->moved)->toBe(['posts' => ['1'], 'videos' => ['1', '2']]);
+    })->with(['in bulk' => [false], 'row by row' => [true]])->with(['marking' => [Retire::Mark], 'deleting, with a cascade' => [Retire::Delete]]);
+
+    it('deletes the shared rows of both, also when they have the same id', function () {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts', shared: Shared::Delete)->relation('videos', shared: Shared::Delete));
+        $keep->posts()->attach(1);
+        $keep->videos()->attach(1);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(topicables($keep))->toBe(['Post 1', 'Video 1', 'Video 2'])->and(topicables($other))->toBe([])
+            ->and($result->deleted)->toBe(['posts' => ['1'], 'videos' => ['1']])->and($result->moved)->toBe(['posts' => [], 'videos' => ['2']]);
+    });
+
+    it('follows a pick for one, whatever the pick is for the other with the same id', function (string $stays, array $kept, array $left) {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->relation('videos'));
+        Reconcile::merge($keep, $other)->pick($stays, Choice::Leave)->apply();
+        expect(topicables($keep))->toBe($kept)->and(topicables($other))->toBe($left);
+    })->with([
+        'the post stays' => ['posts[1]', ['Video 1', 'Video 2'], ['Post 1']],
+        'the video stays' => ['videos[1]', ['Post 1', 'Video 2'], ['Video 1']],
+    ]);
+
+    it('leaves the type alone that has no relation and is ignored', function () {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->ignoreLink('topicables', 'topic_id'));
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(topicables($keep))->toBe(['Post 1'])->and(topicables($other))->toBe(['Video 1', 'Video 2'])->and($result->moved)->toBe(['posts' => ['1']]);
+    });
+
+    it('deletes no row of a type that has no relation', function () {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts'), Retire::Delete);
+        expectNothingWritten(Reconcile::merge($keep, $other), MergeBlocked::class, 'topicables');
+    });
+});
+
 describe('paired rows', function () {
     it('lists them by their primary key, not by what they pair on', function () {
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders')->relation('addresses', pairOn: ['line_1', 'city']));

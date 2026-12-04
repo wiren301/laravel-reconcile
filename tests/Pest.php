@@ -16,7 +16,10 @@ use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Post;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Topic;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Video;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
 use IonDonos\Reconcile\Tests\TestCase;
 
@@ -156,6 +159,32 @@ function twoMembers(?Closure $configure = null, array $keep = [], array $other =
     };
 
     return [Member::create(['name' => 'a', ...$keep]), Member::create(['name' => 'b', ...$other])];
+}
+
+/**
+ * Two topics, where the other one has post 1 and the videos 1 and 2. The kept one has nothing.
+ *
+ * @return array{Topic, Topic}
+ */
+function twoTopics(Closure $configure, Retire $retire = Retire::Mark): array
+{
+    Topic::$configure = fn (Reconciliation $r) => $configure($r->retire($retire, $retire === Retire::Mark ? 'merged_into_id' : null));
+    [$keep, $other] = [Topic::create(['name' => 'a']), Topic::create(['name' => 'b'])];
+    $other->posts()->attach(Post::create(['title' => 'x']));
+    $other->videos()->attach([Video::create(['title' => 'x'])->id, Video::create(['title' => 'y'])->id]);
+
+    return [$keep, $other];
+}
+
+/**
+ * What a topic holds, such as "Post 1".
+ *
+ * @return list<string>
+ */
+function topicables(Topic $topic): array
+{
+    return DB::table('topicables')->where('topic_id', $topic->id)->orderBy('topicable_type')->orderBy('topicable_id')->get()
+        ->map(fn (stdClass $row): string => class_basename((string) $row->topicable_type).' '.$row->topicable_id)->all();
 }
 
 /**

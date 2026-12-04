@@ -54,14 +54,14 @@ final readonly class OverlapInspector
     }
 
     /**
-     * Whether two relations point at the record by the same columns, and so hold the same rows.
+     * Whether two relations point at the record by the same columns and for the same type, and so hold the same rows.
      *
      * @param  Place  $a
      * @param  Place  $b
      */
     public function isSameLink(array $a, array $b, Model $record): bool
     {
-        return $a['column'] === $b['column'] && $a['type'] === $b['type'] && $this->isSameTable($a, $b, $record);
+        return $a['column'] === $b['column'] && $a['type'] === $b['type'] && $a['morphClass'] === $b['morphClass'] && $this->isSameTable($a, $b, $record);
     }
 
     /**

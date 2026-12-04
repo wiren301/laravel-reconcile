@@ -10,6 +10,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\CastAddress;
 use IonDonos\Reconcile\Tests\Fixtures\Models\CastTag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Topic;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use Orchestra\Testbench\TestCase as Orchestra;
 
@@ -21,6 +22,7 @@ abstract class TestCase extends Orchestra
         Vendor::$configure = null;
         Account::$configure = null;
         Member::$configure = null;
+        Topic::$configure = null;
         CastAddress::$cityCast = null;
         CastTag::$roleCast = null;
         Relation::morphMap([], false);

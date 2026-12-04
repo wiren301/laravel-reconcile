@@ -3,8 +3,10 @@
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\Pivot;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Core\ChangeSet;
 use IonDonos\Reconcile\Core\Choice;
@@ -27,11 +29,14 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Invoice;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Label;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Post;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Profile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Seat;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Topic;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use IonDonos\Reconcile\Tests\Fixtures\Models\VendorNote;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Video;
 use IonDonos\Reconcile\Tests\Fixtures\Priority;
 
 /**
@@ -1150,7 +1155,74 @@ describe('deleting one of the two records as a related row', function () {
     });
 });
 
+describe('a link that a relation covers for one type of row', function () {
+    it('finds the rows of every other type', function (Retire $retire, array $conflicts) {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts'), $retire);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect(conflictsIn($preview))->toBe($conflicts)->and(notesIn($preview))->toBe([])
+            ->and($preview->conflicts[0]->detail)->toContain(Topic::class." {$other->id}", 'topic_id: 2 ('.Video::class.')', "ignoreLink('topicables', 'topic_id')")->not->toContain(Post::class);
+    })->with([
+        'marking' => [Retire::Mark, ['unknown_link topicables(topic_id) 2']],
+        'deleting' => [Retire::Delete, ['unknown_link topicables(topic_id) 2', 'delete_cascades topicables(topic_id) 2']],
+    ]);
+
+    it('is clear once the other type has a relation, or none has rows', function (Retire $retire) {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->relation('videos'), $retire);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+
+        app()->forgetScopedInstances();
+        Facade::clearResolvedInstances();
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts'), $retire);
+        DB::table('topicables')->where('topicable_type', Video::class)->delete();
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+    })->with(['marking' => [Retire::Mark], 'deleting' => [Retire::Delete]]);
+
+    it('can be ignored, but not deleted', function (Retire $retire, array $conflicts) {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->ignoreLink('topicables', 'topic_id'), $retire);
+        $preview = Reconcile::merge($keep, $other)->pick('posts[1]', Choice::Leave)->preview();
+        expect(conflictsIn($preview))->toBe($conflicts);
+    })->with([
+        'marking' => [Retire::Mark, []],
+        'deleting' => [Retire::Delete, ['delete_cascades topicables(topic_id) 3']],
+    ]);
+
+    it('is covered for every type by a relation that goes without one', function () {
+        Topic::resolveRelationUsing('links', fn (Topic $topic) => $topic->belongsToMany(Post::class, 'topicables', 'topic_id', 'topicable_id'));
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('links'));
+        DB::table('topicables')->where('topicable_type', Post::class)->delete();
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+    });
+
+    it('counts a row without a type', function () {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->relation('videos'));
+        DB::table('topicables')->insert(['topic_id' => $other->id, 'topicable_type' => null, 'topicable_id' => 5]);
+        $preview = Reconcile::merge($keep, $other)->preview();
+        expect(conflictsIn($preview))->toBe(['unknown_link topicables(topic_id) 1'])->and($preview->conflicts[0]->detail)->toContain('without a type');
+    });
+
+    it('names a few types and never reads them all', function () {
+        Relation::morphMap(['clip' => Video::class]);
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts'));
+        foreach (['a', 'b', 'c', 'd', 'e'] as $type) {
+            DB::table('topicables')->insert(['topic_id' => $other->id, 'topicable_type' => "type-{$type}", 'topicable_id' => 1]);
+        }
+        $detail = Reconcile::merge($keep, $other)->preview()->conflicts[0]->detail;
+        expect($detail)->toContain(': 7 (clip, type-a, type-b, type-c, type-d and more)')->not->toContain('type-e');
+    });
+
+    it('counts rows of two types with the same id apart', function () {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->relation('videos'), Retire::Delete);
+        $merge = Reconcile::merge($keep, $other)->pick('posts[1]', Choice::Leave)->pick('videos[1]', Choice::Leave);
+        expect(conflictsIn($merge->preview()))->toBe(['delete_cascades topicables(topic_id) 2']);
+    });
+});
+
 describe('two relations over one table', function () {
+    it('tells rows of two types apart, also when they have the same id', function (string $stays) {
+        [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->relation('videos'));
+        expect(conflictsIn(Reconcile::merge($keep, $other)->pick($stays, Choice::Leave)->preview()))->toBe([]);
+    })->with(['the post stays' => ['posts[1]'], 'the video stays' => ['videos[1]']]);
+
     it('stops when both hold the same rows and the picks for them differ', function () {
         Customer::resolveRelationUsing('allOrders', fn (Customer $customer) => $customer->hasMany(Order::class));
         [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('orders')->relation('allOrders'));

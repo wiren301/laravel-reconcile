@@ -174,5 +174,24 @@ return new class extends Migration
             $table->date('played_on');
             $table->unique(['home_id', 'away_id', 'played_on']);
         });
+
+        Schema::create('topics', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->unsignedBigInteger('merged_into_id')->nullable();
+        });
+
+        foreach (['posts', 'videos'] as $name) {
+            Schema::create($name, function (Blueprint $table) {
+                $table->id();
+                $table->string('title');
+            });
+        }
+
+        Schema::create('topicables', function (Blueprint $table) {
+            $table->foreignId('topic_id')->constrained()->cascadeOnDelete();
+            $table->nullableMorphs('topicable');
+            $table->unique(['topic_id', 'topicable_type', 'topicable_id']);
+        });
     }
 };

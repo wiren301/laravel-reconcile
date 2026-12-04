@@ -13,6 +13,8 @@ use Illuminate\Database\Query\Builder;
  */
 final readonly class LinkInspector
 {
+    private const NAMED_TYPES = 5;
+
     public function __construct(private SchemaCache $schema) {}
 
     /**
@@ -29,21 +31,19 @@ final readonly class LinkInspector
         $conflicts = $notes = [];
 
         foreach ($this->schema->referencing($this->schema->connectionName($other), $other->getTable()) as $link) {
-            $relations = array_keys(array_filter($places, fn (array $place): bool => $this->covers($place, $link, $other)));
-            $isAccepted = $relations !== [] || $this->isIgnored($link, $settings, $other);
+            $covering = array_filter($places, fn (array $place): bool => $this->covers($place, $link, $other));
+            $isIgnored = $this->isIgnored($link, $settings, $other);
+            $uncovered = $isIgnored && ! $isDeleted ? null : $this->uncovered($link, $covering, $keep, $other, $taken);
+            $count = (int) $uncovered?->count();
 
-            if (! $isAccepted) {
-                $count = $this->countPointing($link, $keep, $other, $taken);
+            if (! $isIgnored && $uncovered !== null && $count > 0) {
+                $conflicts[] = $this->unknownLink($link, $count, $this->types($uncovered, $covering), $other);
+            } elseif (! $isIgnored && $covering === []) {
+                $notes[] = new Note($link['table'], $this->linkColumn($link, $other));
+            }
 
-                if ($count > 0) {
-                    $conflicts[] = $this->unknownLink($link, $count, $other);
-                } else {
-                    $notes[] = new Note($link['table'], $this->linkColumn($link, $other));
-                }
-            } elseif ($isDeleted) {
-                $count = $relations === []
-                    ? $this->countPointing($link, $keep, $other, $taken)
-                    : $this->countRemaining($link, $relations, $remaining, $keep, $other, $taken);
+            if ($isDeleted && ($isIgnored || $covering !== [])) {
+                $count += $this->countRemaining($link, $covering, $remaining, $keep, $other, $taken);
 
                 if ($count > 0) {
                     $conflicts[] = $this->deleteConflict($link, $count, $other);
@@ -95,6 +95,8 @@ final readonly class LinkInspector
     }
 
     /**
+     * Whether the relation goes by this foreign key. With a morph type it only covers the rows of its own type.
+     *
      * @param  Place  $place
      * @param  ForeignKey  $link
      */
@@ -143,12 +145,15 @@ final readonly class LinkInspector
     }
 
     /**
+     * The rows behind a foreign key that no relation covers, or null when there can't be any.
+     *
      * @param  ForeignKey  $link
+     * @param  array<string, Place>  $covering
      * @param  list<string>  $taken
      */
-    private function countPointing(array $link, Model $keep, Model $other, array $taken): int
+    private function uncovered(array $link, array $covering, Model $keep, Model $other, array $taken): ?Builder
     {
-        $query = $this->pointing($link, $other);
+        $query = in_array(null, array_column($covering, 'type'), true) ? null : $this->pointing($link, $other);
 
         if ($query !== null && $this->schema->isTableOf($other, $link['table'])) {
             foreach ($this->notCounted($link, $keep, $other, $taken) as $record) {
@@ -156,7 +161,30 @@ final readonly class LinkInspector
             }
         }
 
-        return (int) $query?->count();
+        foreach ($covering as $place) {
+            $query?->where(fn (Builder $type): Builder => $type->whereNull((string) $place['type'])->orWhere((string) $place['type'], '!=', $place['morphClass']));
+        }
+
+        return $query;
+    }
+
+    /**
+     * The first few morph types among the rows, for a message.
+     *
+     * @param  array<string, Place>  $covering
+     * @return list<string>
+     */
+    private function types(Builder $rows, array $covering): array
+    {
+        $types = [];
+
+        foreach (array_unique(array_column($covering, 'type')) as $column) {
+            foreach ((clone $rows)->distinct()->orderBy((string) $column)->limit(self::NAMED_TYPES + 1)->pluck((string) $column) as $type) {
+                $types[] = $type === null ? 'without a type' : RelatedRow::text($type);
+            }
+        }
+
+        return $types;
     }
 
     /**
@@ -184,21 +212,23 @@ final readonly class LinkInspector
 
     /**
      * @param  ForeignKey  $link
-     * @param  list<string>  $relations  the relations that cover the link
+     * @param  array<string, Place>  $covering
      * @param  list<RelatedRow>  $remaining  rows that stay, and rows that are only soft-deleted
      * @param  list<string>  $taken
      */
-    private function countRemaining(array $link, array $relations, array $remaining, Model $keep, Model $other, array $taken): int
+    private function countRemaining(array $link, array $covering, array $remaining, Model $keep, Model $other, array $taken): int
     {
         $notCounted = $this->schema->isTableOf($other, $link['table'])
             ? array_map(fn (Model $record): string => (string) ModelDescriber::keyOf($record), $this->notCounted($link, $keep, $other, $taken))
             : [];
         $keys = [];
 
-        // By key, because two relations can hold the same rows.
+        // By key, because two relations can hold the same rows. In a pivot the rows of two types can have the same one.
         foreach ($remaining as $row) {
-            if (in_array($row->relation, $relations, true) && ! in_array($row->storedKey(), $notCounted, true)) {
-                $keys[$row->storedKey()] = true;
+            $place = $covering[$row->relation] ?? null;
+
+            if ($place !== null && ! in_array($row->storedKey(), $notCounted, true)) {
+                $keys[implode("\0", [$place['rowKey'], $place['isPivot'] ? $place['morphClass'] : '', $row->storedKey()])] = true;
             }
         }
 
@@ -220,12 +250,15 @@ final readonly class LinkInspector
 
     /**
      * @param  ForeignKey  $link
+     * @param  list<string>  $types  when relations cover the rows of other types
      */
-    private function unknownLink(array $link, int $count, Model $other): Conflict
+    private function unknownLink(array $link, int $count, array $types, Model $other): Conflict
     {
+        $ofTypes = $types === [] ? '' : sprintf(' (%s%s)', implode(', ', array_slice($types, 0, self::NAMED_TYPES)), count($types) > self::NAMED_TYPES ? ' and more' : '');
+
         return new Conflict(ConflictKind::UnknownLink, $link['table'], $link['columns'], $count, sprintf(
-            "Rows in %s that point at %s %s through %s: %d. No named relation covers them. Name the relation, or leave them with ignoreLink('%s', '%s').",
-            $link['table'], $other::class, ModelDescriber::keyOf($other), implode(', ', $link['columns']), $count, $link['table'], $this->linkColumn($link, $other),
+            "Rows in %s that point at %s %s through %s: %d%s. No named relation covers them. Name the relation, or leave them with ignoreLink('%s', '%s').",
+            $link['table'], $other::class, ModelDescriber::keyOf($other), implode(', ', $link['columns']), $count, $ofTypes, $link['table'], $this->linkColumn($link, $other),
         ));
     }
 
