@@ -85,7 +85,7 @@ final readonly class SelfLinkInspector
                 return null;
             }
 
-            $query->where($link['foreign_columns'][$position], '=', $value);
+            $query->where($link['foreign_columns'][$position], '=', StoredValue::exact($value));
         }
 
         $target = $query->value($keep->getKeyName());

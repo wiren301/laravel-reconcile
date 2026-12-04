@@ -204,7 +204,7 @@ final readonly class LinkInspector
                 return null;
             }
 
-            $query->where($column, '=', $value);
+            $query->where($column, '=', StoredValue::exact($value));
         }
 
         return $query;

@@ -1155,6 +1155,27 @@ describe('deleting one of the two records as a related row', function () {
     });
 });
 
+describe('links that go by a double', function () {
+    beforeEach(function () {
+        Schema::table('customers', fn (Blueprint $table) => $table->double('score')->nullable()->unique());
+        [$this->keep, $this->other] = customerPair();
+        DB::statement("update customers set score = 0.1234567890123456 where id = {$this->other->id}");
+    });
+
+    it('finds the rows behind one', function () {
+        DB::statement('create table marks (id integer primary key, customer_score double references customers (score))');
+        DB::statement('insert into marks (customer_score) values (0.1234567890123456)');
+        expect(conflictsIn(Reconcile::merge($this->keep, $this->other)->pick('score', Choice::Keep)->preview()))->toBe(['unknown_link marks(customer_score) 1']);
+    });
+
+    it('finds that a pick would point the kept record at the other one', function () {
+        DB::statement('alter table customers add column buddy_score double references customers (score)');
+        DB::statement("update customers set buddy_score = score where id = {$this->other->id}");
+        $preview = Reconcile::merge($this->keep, $this->other)->pick('score', Choice::Keep)->preview();
+        expect(conflictsIn($preview))->toBe(['self_link customers(buddy_score) 1']);
+    });
+});
+
 describe('a link that a relation covers for one type of row', function () {
     it('finds the rows of every other type', function (Retire $retire, array $conflicts) {
         [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts'), $retire);

@@ -36,6 +36,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Label;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Profile;
+use IonDonos\Reconcile\Tests\Fixtures\Models\ScoredCustomer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\TimedCustomer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
@@ -551,6 +552,47 @@ describe('the fields', function () {
         $result = Reconcile::merge($keep, $other)->pick('born_on', Choice::Take)->apply();
         expect(DB::table('customers')->where('id', $keep->id)->value('born_on'))->toBe('2026-01-01 10:00:00.222222')
             ->and($result->fieldsWritten)->toBe(['born_on' => ['from' => '2026-01-01 10:00:00.111111', 'to' => '2026-01-01 10:00:00.222222']]);
+    });
+
+    it('writes a double with every digit it has', function (string $class, float $score, float $keepScore) {
+        Schema::table('customers', fn (Blueprint $table) => $table->double('score')->nullable());
+        $precision = ini_set('precision', '14');
+        Customer::$configure = null;
+        [$keep, $other] = [$class::create(['name' => 'a']), $class::create(['name' => 'a'])];
+        // As text, because a float in a binding is what loses them.
+        DB::statement("update customers set score = case id when {$keep->id} then ".var_export($keepScore, true).' else '.var_export($score, true).' end');
+
+        try {
+            $result = Reconcile::merge($keep, $other)->pick('score', Choice::Take)->apply();
+            expect(DB::table('customers')->where('id', $keep->id)->value('score'))->toBe($score)->and($result->fieldsWritten['score'])->toBe(['from' => $keepScore, 'to' => $score]);
+        } finally {
+            ini_set('precision', (string) $precision);
+        }
+    })->with([
+        'without a cast' => [Customer::class, 0.1234567890123456, 1.5],
+        'with a cast' => [ScoredCustomer::class, 0.1234567890123456, 1.5],
+        'that the cast takes for the one it replaces' => [ScoredCustomer::class, 1.2345678901234567e-16, 2.5e-16],
+        'very large' => [Customer::class, 1.2345678901234567e+30, 1.5],
+    ]);
+
+    it('moves a unique double', function () {
+        Schema::table('customers', fn (Blueprint $table) => $table->double('score')->nullable()->unique());
+        [$keep, $other] = storedCustomers(fn () => null);
+        DB::statement("update customers set score = 0.1234567890123456 where id = {$other->id}");
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($result->uniqueValuesMoved)->toBe(['score' => 0.1234567890123456])
+            ->and(DB::table('customers')->orderBy('id')->pluck('score')->all())->toBe([0.1234567890123456, null]);
+    });
+
+    it('finds a unique double that another record holds', function () {
+        Schema::table('customers', function (Blueprint $table) {
+            $table->double('score')->nullable();
+            $table->unique(['score', 'name']);
+        });
+        [$keep, $other] = storedCustomers(fn () => null);
+        DB::statement("update customers set score = 0.1234567890123456 where id = {$other->id}");
+        DB::statement("insert into customers (name, score) values ('a', 0.1234567890123456)");
+        expectNothingWritten(Reconcile::merge($keep, $other), MergeBlocked::class, 'the same values as');
     });
 
     it('takes an empty value when that is picked', function () {

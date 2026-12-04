@@ -123,6 +123,7 @@ final readonly class ModelMergeWriter
     private function writeFields(MergeWork $work, array $values): void
     {
         $keep = $work->keep;
+        $values = array_map(StoredValue::exact(...), $values);
         $keep->setRawAttributes([...$keep->getAttributes(), ...$values]);
 
         // A save leaves out a value that the model's cast takes for the old one, such as another moment in the same second.

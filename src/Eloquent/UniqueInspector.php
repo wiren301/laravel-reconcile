@@ -227,7 +227,7 @@ final readonly class UniqueInspector
                 return null;
             }
 
-            $query->where($column, '=', $value);
+            $query->where($column, '=', StoredValue::exact($value));
         }
 
         return $query;
