@@ -891,6 +891,18 @@ describe('related rows that change between the check and the move', function () 
         'a later relation adds it' => [fn (Reconciliation $r) => $r->relation('orders', rowByRow: true)->relation('comments', rowByRow: true), null, fn (Closure $add) => Comment::saved($add)],
     ]);
 
+    it('notices a second row with the key of one that the plan has', function (bool $hasStringKeys, Shared $shared) {
+        $add = twoLinks(isPivot: true, hasStringKeys: $hasStringKeys);
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('owned', shared: $shared)->relation('comments', ['body'], Shared::Delete));
+        $add($keep->id, null, 1);
+        $add($other->id, null, 1);
+        array_map(fn (Customer $customer) => $customer->comments()->create(['body' => 'x']), [$keep, $other]);
+        $merge = Reconcile::merge($keep, $other);
+        // The comment goes after the rows of the first relation are written.
+        Comment::deleted(fn () => $add($other->id, null, 1));
+        expectNothingWritten($merge, StaleMerge::class);
+    })->with(['integer keys' => [false], 'string keys' => [true]])->with(['that stays' => [Shared::Leave], 'that is deleted' => [Shared::Delete]]);
+
     it('counts a paired row that is only soft-deleted as expected', function () {
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', ['status'], Shared::Delete));
         $keep->orders()->createMany([['status' => 'open'], ['status' => 'paid']]);

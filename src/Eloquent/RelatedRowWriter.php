@@ -62,15 +62,19 @@ final readonly class RelatedRowWriter
     }
 
     /**
-     * Stops when the other record still has a row that isn't one of these: it was added after the check.
+     * Stops when the other record still has a row that isn't one of these: it was added after the check. Counts rows,
+     * because a pivot table can have a second one with the same key.
      *
-     * @param  list<string>  $keys
+     * @param  list<string>  $staying
+     * @param  list<string>  $deleted
      */
-    public function expectNoOther(array $keys): void
+    public function expectNoOther(array $staying, array $deleted): void
     {
-        $left = $this->table($this->otherKey)->lockForUpdate()->pluck($this->place['rowKey'])->all();
+        $left = array_map(RelatedRow::text(...), $this->table($this->otherKey)->lockForUpdate()->pluck($this->place['rowKey'])->all());
+        // A deleted row is still there when its model soft-deletes, and a pivot row never is.
+        $planned = $this->place['isPivot'] ? $staying : [...$staying, ...$deleted];
 
-        $this->expect(0, count(array_diff(array_map(RelatedRow::text(...), $left), $keys)));
+        $this->expect(count(array_intersect($planned, $left)), count($left));
     }
 
     /**

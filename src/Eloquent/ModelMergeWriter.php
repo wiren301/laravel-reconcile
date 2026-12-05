@@ -172,8 +172,7 @@ final readonly class ModelMergeWriter
         }
 
         foreach ($writers as $name => $writer) {
-            // A deleted row is still there when its model soft-deletes.
-            $writer->expectNoOther([...array_column($work->staying[$name], 'key'), ...$work->deleting[$name]]);
+            $writer->expectNoOther(array_column($work->staying[$name], 'key'), $work->deleting[$name]);
         }
     }
 
