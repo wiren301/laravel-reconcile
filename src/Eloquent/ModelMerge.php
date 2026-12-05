@@ -189,7 +189,7 @@ final readonly class ModelMerge
         $linkInspector = $container->make(LinkInspector::class, $locking);
         $links = $linkInspector->inspect($this->keep, $this->other, $this->settings, $stayingRows, $deletingRows, $taken);
         $selfLinks = $container->make(SelfLinkInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken);
-        $overlaps = $container->make(OverlapInspector::class, $locking)->inspect($this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
+        $overlaps = $container->make(OverlapInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
         $uniques = $container->make(UniqueInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
         return new MergePreview(

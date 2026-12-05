@@ -834,6 +834,26 @@ describe('a merge that stops', function () {
     ]);
 });
 
+describe('a row that two links hold', function () {
+    it('is never lost by the pick for one of them', function (bool $keepHolds, bool $isPivot, bool $hasStringKeys, bool $turned) {
+        $add = twoLinks($isPivot, $hasStringKeys);
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => nameLinks($r, ['owned', 'given'], $isPivot, $turned), other: ['phone' => '06']);
+        $add($keep->id, null, 2);
+        $add($other->id, $keepHolds ? $keep->id : $other->id, 1);
+        $merge = Reconcile::merge($keep, $other)->pick(linkPath('owned', $isPivot, $hasStringKeys), Choice::Delete);
+        expectNothingWritten($merge, MergeBlocked::class, 'Pick leave');
+    })->with(['the other record by both' => [false], 'the kept record by the second' => [true]])->with('rows and keys')->with('naming order');
+
+    it('moves by both', function (bool $isPivot, bool $hasStringKeys, bool $turned) {
+        $add = twoLinks($isPivot, $hasStringKeys);
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => nameLinks($r, ['owned', 'given'], $isPivot, $turned));
+        $add($other->id, $other->id, 1);
+        Reconcile::merge($keep, $other)->apply();
+        $row = DB::table($isPivot ? 'customer_parcel' : 'parcels')->sole();
+        expect([$row->owner_id, $row->giver_id])->toBe([$keep->id, $keep->id]);
+    })->with('rows and keys')->with('naming order');
+});
+
 describe('related rows that change between the check and the move', function () {
     it('notices a new row', function (string $relation, ?array $pairOn, string $first, Closure $add, bool $isShared, ?Choice $pick, Shared $shared, bool $rowByRow) {
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($relation, $pairOn, $shared, $rowByRow), other: ['phone' => '06']);

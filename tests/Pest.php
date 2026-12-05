@@ -1,6 +1,8 @@
 <?php
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\ChangeSet;
 use IonDonos\Reconcile\Core\Diff;
@@ -15,7 +17,9 @@ use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Parcel;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Post;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Topic;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
@@ -203,3 +207,69 @@ function prefixedVendors(Closure $configure): array
 
     return [$vendor(), $vendor()];
 }
+
+/**
+ * Gives a customer three relations over one table: `owned` and `alsoOwned` by its owner_id, `given` by its giver_id.
+ * The rows are parcels, or pivot rows that point at a parcel.
+ *
+ * @return Closure(int|null, int|null, int): void adds row number n for an owner and a giver. In a pivot table that is a row for
+ *                                                parcel 1, so that it pairs. Child rows pair by their label, which is always x.
+ */
+function twoLinks(bool $isPivot, bool $hasStringKeys): Closure
+{
+    $key = fn (int $n): int|string => $hasStringKeys ? "p-{$n}" : 70 + $n;
+    $links = function (Blueprint $table): void {
+        $table->unsignedBigInteger('owner_id')->nullable();
+        $table->unsignedBigInteger('giver_id')->nullable();
+    };
+    $code = fn (Blueprint $table, string $name) => $hasStringKeys ? $table->string($name) : $table->integer($name);
+
+    Schema::create('parcels', function (Blueprint $table) use ($links, $code) {
+        $code($table, 'code')->primary();
+        $table->string('label');
+        $links($table);
+    });
+    Schema::create('customer_parcel', function (Blueprint $table) use ($links, $code) {
+        $code($table, 'parcel_code');
+        $links($table);
+    });
+
+    foreach (['owned' => 'owner_id', 'alsoOwned' => 'owner_id', 'given' => 'giver_id'] as $name => $column) {
+        Customer::resolveRelationUsing($name, fn (Customer $customer) => $isPivot
+            ? $customer->belongsToMany(Parcel::class, 'customer_parcel', $column, 'parcel_code')
+            : $customer->hasMany(Parcel::class, $column));
+    }
+
+    return fn (?int $owner, ?int $giver, int $n) => $isPivot
+        ? DB::table('customer_parcel')->insert(['parcel_code' => $key(1), 'owner_id' => $owner, 'giver_id' => $giver])
+        : DB::table('parcels')->insert(['code' => $key($n), 'label' => 'x', 'owner_id' => $owner, 'giver_id' => $giver]);
+}
+
+/**
+ * Names two relations of twoLinks() in either order, so that their rows pair.
+ *
+ * @param  list<string>  $names
+ */
+function nameLinks(Reconciliation $r, array $names, bool $isPivot, bool $turned): void
+{
+    foreach ($turned ? array_reverse($names) : $names as $name) {
+        $r->relation($name, $isPivot ? null : ['label']);
+    }
+}
+
+/**
+ * The path of the row that twoLinks() pairs.
+ */
+function linkPath(string $relation, bool $isPivot, bool $hasStringKeys): string
+{
+    return sprintf('%s[%s]', $relation, $isPivot ? ($hasStringKeys ? 'p-1' : '71') : 'x');
+}
+
+dataset('rows and keys', [
+    'child rows, integer keys' => [false, false],
+    'child rows, string keys' => [false, true],
+    'pivot rows, integer keys' => [true, false],
+    'pivot rows, string keys' => [true, true],
+]);
+
+dataset('naming order', ['in this order' => [false], 'turned around' => [true]]);

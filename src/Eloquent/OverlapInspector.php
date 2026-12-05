@@ -6,7 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * Finds rows that two named relations hold and that can't get both of their picks. Two relations hold the same rows when
- * they go by the same link, and can share some when each goes by a column of its own in one table.
+ * they go by the same link, and can share some when each goes by a column of its own in one table. By such a column the
+ * kept record can hold a row of the other one too, which is lost to it when that row is deleted.
  *
  * @phpstan-import-type Place from RelationLists
  */
@@ -29,7 +30,7 @@ final readonly class OverlapInspector
      * @param  list<RelatedRow>  $deleting
      * @return list<Conflict>
      */
-    public function inspect(Model $other, Reconciliation $settings, array $moving, array $staying, array $deleting): array
+    public function inspect(Model $keep, Model $other, Reconciliation $settings, array $moving, array $staying, array $deleting): array
     {
         $effects = $places = $conflicts = [];
 
@@ -51,6 +52,22 @@ final readonly class OverlapInspector
             }
 
             $places[$relation] = $place;
+        }
+
+        foreach ($places as $relation => $place) {
+            $deleted = array_filter($effects[$relation], fn (string $effect): bool => $effect === self::DELETED);
+
+            foreach (array_keys($settings->relations()) as $through) {
+                $keptPlace = RelationLists::place($keep, $through);
+                $count = $this->countKept($place, $deleted, $other, $keptPlace, $keep);
+
+                if ($count > 0) {
+                    $conflicts[] = new Conflict(ConflictKind::RelationsDisagree, $place['table'], [$place['column'], $keptPlace['column']], $count, sprintf(
+                        'Rows of %s %s in %s would be deleted through %s, and %s %s holds them through %s: %d. Pick leave for them in %s.',
+                        $other::class, ModelDescriber::keyOf($other), $place['table'], $relation, $keep::class, ModelDescriber::keyOf($keep), $through, $count, $relation,
+                    ));
+                }
+            }
         }
 
         return $conflicts;
@@ -87,7 +104,8 @@ final readonly class OverlapInspector
      */
     private function countDisagreeing(array $a, array $effectsA, array $b, array $effectsB, Model $record): int
     {
-        $effects = array_unique([...$effectsA, ...$effectsB]);
+        // Without their keys, because a spread lets a string key of the one overwrite the same key of the other.
+        $effects = array_unique([...array_values($effectsA), ...array_values($effectsB)]);
 
         if (! $this->isSameTable($a, $b, $record) || $effects === [self::MOVES]) {
             return 0;
@@ -119,6 +137,22 @@ final readonly class OverlapInspector
     }
 
     /**
+     * How many of the rows that are deleted by one column the kept record holds by another.
+     *
+     * @param  Place  $place
+     * @param  array<array-key, self::DELETED>  $deleted  by stored key
+     * @param  Place  $keptPlace
+     */
+    private function countKept(array $place, array $deleted, Model $other, array $keptPlace, Model $keep): int
+    {
+        if ($deleted === [] || $place['column'] === $keptPlace['column'] || ! $this->isSameTable($place, $keptPlace, $other)) {
+            return 0;
+        }
+
+        return count(array_filter($this->rowsHeldByBoth($place, $other, $keptPlace, $keep), fn (array $keys): bool => isset($deleted[$keys[0]])));
+    }
+
+    /**
      * The keys that the rows of both relations have in each.
      *
      * @param  Place  $a
@@ -133,9 +167,21 @@ final readonly class OverlapInspector
             return array_map(fn (int|string $key): array => [(string) $key, (string) $key], array_keys(array_intersect_key($effectsA, $effectsB)));
         }
 
-        $query = $this->schema->rows($this->schema->connectionName($record), $a['table'])->select([$a['rowKey'].' as a', $b['rowKey'].' as b']);
+        return $this->rowsHeldByBoth($a, $record, $b, $record);
+    }
 
-        foreach ([$a, $b] as $place) {
+    /**
+     * The rows that point at one record by the first link and at one by the second, with their key in each.
+     *
+     * @param  Place  $a
+     * @param  Place  $b
+     * @return list<array{string, string}>
+     */
+    private function rowsHeldByBoth(array $a, Model $recordA, array $b, Model $recordB): array
+    {
+        $query = $this->schema->rows($this->schema->connectionName($recordA), $a['table'])->select([$a['rowKey'].' as a', $b['rowKey'].' as b']);
+
+        foreach ([[$a, $recordA], [$b, $recordB]] as [$place, $record]) {
             $query->where($place['column'], '=', ModelDescriber::keyOf($record));
 
             if ($place['type'] !== null) {

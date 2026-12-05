@@ -29,6 +29,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Invoice;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Label;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Parcel;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Post;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Profile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Seat;
@@ -1239,6 +1240,105 @@ describe('a link that a relation covers for one type of row', function () {
 });
 
 describe('two relations over one table', function () {
+    it('compares the picks for a row that two links hold', function (array $choices, int $count, bool $isPivot, bool $hasStringKeys, bool $turned) {
+        $add = twoLinks($isPivot, $hasStringKeys);
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => nameLinks($r, ['owned', 'given'], $isPivot, $turned));
+        // A row pairs, and so can be deleted, where the kept record has one like it.
+        if (in_array(Choice::Delete, $choices, true)) {
+            $add($choices[0] === Choice::Delete ? $keep->id : null, $choices[1] === Choice::Delete ? $keep->id : null, 2);
+        }
+        $add($other->id, $other->id, 1);
+        $merge = Reconcile::merge($keep, $other)
+            ->pick(linkPath('owned', $isPivot, $hasStringKeys), $choices[0])->pick(linkPath('given', $isPivot, $hasStringKeys), $choices[1]);
+        $columns = $turned ? 'giver_id,owner_id' : 'owner_id,giver_id';
+        $table = $isPivot ? 'customer_parcel' : 'parcels';
+        expect(conflictsIn($merge->preview()))->toBe($count === 0 ? [] : ["relations_disagree {$table}({$columns}) {$count}"]);
+    })->with([
+        'deleted and moves' => [[Choice::Delete, Choice::Take], 1],
+        'moves and deleted' => [[Choice::Take, Choice::Delete], 1],
+        'deleted and stays' => [[Choice::Delete, Choice::Leave], 1],
+        'stays and deleted' => [[Choice::Leave, Choice::Delete], 1],
+        'both deleted' => [[Choice::Delete, Choice::Delete], 0],
+        'both stay' => [[Choice::Leave, Choice::Leave], 0],
+        'both move' => [[Choice::Take, Choice::Take], 0],
+        'moves and stays' => [[Choice::Take, Choice::Leave], 0],
+    ])->with('rows and keys')->with('naming order');
+
+    it('compares the picks for a row that two relations hold by the same link', function (array $choices, int $count, bool $isPivot, bool $hasStringKeys, bool $turned) {
+        $add = twoLinks($isPivot, $hasStringKeys);
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => nameLinks($r, ['owned', 'alsoOwned'], $isPivot, $turned));
+        in_array(Choice::Delete, $choices, true) ? $add($keep->id, null, 2) : null;
+        $add($other->id, null, 1);
+        $merge = Reconcile::merge($keep, $other)
+            ->pick(linkPath('owned', $isPivot, $hasStringKeys), $choices[0])->pick(linkPath('alsoOwned', $isPivot, $hasStringKeys), $choices[1]);
+        $table = $isPivot ? 'customer_parcel' : 'parcels';
+        expect(conflictsIn($merge->preview()))->toBe($count === 0 ? [] : ["relations_disagree {$table}(owner_id) {$count}"]);
+    })->with([
+        'deleted and stays' => [[Choice::Delete, Choice::Leave], 1],
+        'moves and stays' => [[Choice::Take, Choice::Leave], 1],
+        'both deleted' => [[Choice::Delete, Choice::Delete], 0],
+        'both move' => [[Choice::Take, Choice::Take], 0],
+        'both stay' => [[Choice::Leave, Choice::Leave], 0],
+    ])->with('rows and keys')->with('naming order');
+
+    it('stops when a row would be deleted that the kept record holds by another link', function (bool $isPivot, bool $hasStringKeys, bool $turned) {
+        $add = twoLinks($isPivot, $hasStringKeys);
+        $names = ['owned', 'given'];
+        [$keep, $other] = customerPair(function (Reconciliation $r) use (&$names, $isPivot, $turned) {
+            nameLinks($r, $names, $isPivot, $turned);
+        });
+        $add($keep->id, null, 2);
+        $add($other->id, $keep->id, 1);
+        $merge = Reconcile::merge($keep, $other);
+        $deletes = $merge->pick(linkPath('owned', $isPivot, $hasStringKeys), Choice::Delete);
+        $table = $isPivot ? 'customer_parcel' : 'parcels';
+        $conflicts = $deletes->preview()->conflicts;
+        expect(conflictsIn($merge->preview()))->toBe([])
+            ->and(conflictsIn($deletes->preview()))->toBe(["relations_disagree {$table}(owner_id,giver_id) 1"])
+            ->and($conflicts[0]->detail)->toContain('owned', Customer::class." {$keep->id}", 'through given', 'Pick leave');
+
+        // A relation that isn't named doesn't count.
+        $names = ['owned'];
+        app()->forgetScopedInstances();
+        Facade::clearResolvedInstances();
+        expect(conflictsIn(Reconcile::merge($keep, $other)->pick(linkPath('owned', $isPivot, $hasStringKeys), Choice::Delete)->preview()))->toBe([]);
+    })->with('rows and keys')->with('naming order');
+
+    it('lets a row move that the kept record holds by another link', function (bool $isPivot, bool $hasStringKeys) {
+        $add = twoLinks($isPivot, $hasStringKeys);
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => nameLinks($r, ['owned', 'given'], $isPivot, false));
+        $add($other->id, $keep->id, 1);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+    })->with('rows and keys');
+
+    it('tells the rows of two tables with the same columns apart', function () {
+        $add = twoLinks(isPivot: true, hasStringKeys: false);
+        Customer::resolveRelationUsing('given', fn (Customer $customer) => $customer->hasMany(Parcel::class, 'giver_id'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('owned', shared: Shared::Delete)->relation('given'));
+        $add($keep->id, null, 1);
+        $add($other->id, $keep->id, 1);
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe([]);
+    });
+
+    it('counts only the deleted rows that the kept record holds by another link, of its own type', function () {
+        Schema::table('comments', fn (Blueprint $table) => $table->nullableMorphs('author'));
+        Customer::resolveRelationUsing('written', fn (Customer $customer) => $customer->morphMany(Comment::class, 'author'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('comments', ['body'], Shared::Delete)->relation('written'));
+        $row = fn (Customer $customer, string $body, ?string $type) => DB::table('comments')->insert([
+            'commentable_type' => Customer::class, 'commentable_id' => $customer->id, 'body' => $body, 'author_type' => $type, 'author_id' => $keep->id,
+        ]);
+        foreach (['a', 'b', 'c'] as $body) {
+            $row($keep, $body, null);
+        }
+        $row($other, 'a', Customer::class);
+        $row($other, 'b', Tag::class);
+        $row($other, 'c', Customer::class);
+        $row($other, 'moves', Customer::class);
+        $merge = Reconcile::merge($keep, $other);
+        expect(conflictsIn($merge->preview()))->toBe(['relations_disagree comments(commentable_id,author_id) 2'])
+            ->and(conflictsIn($merge->pick('comments[c]', Choice::Leave)->preview()))->toBe(['relations_disagree comments(commentable_id,author_id) 1']);
+    });
+
     it('tells rows of two types apart, also when they have the same id', function (string $stays) {
         [$keep, $other] = twoTopics(fn (Reconciliation $r) => $r->relation('posts')->relation('videos'));
         expect(conflictsIn(Reconcile::merge($keep, $other)->pick($stays, Choice::Leave)->preview()))->toBe([]);
@@ -1273,16 +1373,16 @@ describe('two relations over one table', function () {
             ->and(conflictsIn($merge->pick("profiles[{$row->id}]", Choice::Leave)->preview()))->toBe([]);
     });
 
-    it('stops when the rows have another key in each, unless they all move', function () {
-        Schema::table('customer_tag', fn (Blueprint $table) => $table->integer('id')->nullable());
+    it('stops when the rows have another key in each, unless they all move', function (string $type, int|string $first, int|string $second, bool $turned) {
+        Schema::table('customer_tag', fn (Blueprint $table) => $table->addColumn($type, 'id')->nullable());
         Customer::resolveRelationUsing('tagLinks', fn (Customer $customer) => $customer->hasMany(CastTag::class));
-        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('tagLinks')->relation('tags'));
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $turned ? $r->relation('tags')->relation('tagLinks') : $r->relation('tagLinks')->relation('tags'));
         [$one, $two] = [Tag::create(['name' => 'x']), Tag::create(['name' => 'y'])];
-        DB::table('customer_tag')->insert([['id' => 1, 'customer_id' => $other->id, 'tag_id' => $one->id], ['id' => 2, 'customer_id' => $other->id, 'tag_id' => $two->id]]);
+        DB::table('customer_tag')->insert([['id' => $first, 'customer_id' => $other->id, 'tag_id' => $one->id], ['id' => $second, 'customer_id' => $other->id, 'tag_id' => $two->id]]);
         $merge = Reconcile::merge($keep, $other);
         expect(conflictsIn($merge->preview()))->toBe([])
-            ->and(conflictsIn($merge->pick('tagLinks[1]', Choice::Leave)->pick("tags[{$one->id}]", Choice::Leave)->preview()))->toBe(['relations_disagree customer_tag(customer_id) 2']);
-    });
+            ->and(conflictsIn($merge->pick("tagLinks[{$first}]", Choice::Leave)->pick("tags[{$one->id}]", Choice::Leave)->preview()))->toBe(['relations_disagree customer_tag(customer_id) 2']);
+    })->with(['integer keys' => ['integer', 1, 2], 'string keys' => ['string', '01AB', '01CD']])->with('naming order');
 
     it('does not take a key of one pivot for a key of another', function () {
         Schema::table('customer_tag', fn (Blueprint $table) => $table->foreignId('label_id')->nullable()->constrained());
