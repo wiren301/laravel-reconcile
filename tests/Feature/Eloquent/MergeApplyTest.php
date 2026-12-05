@@ -5,6 +5,7 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphPivot;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Events\QueryExecuted;
@@ -16,11 +17,13 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Core\ChangeSet;
 use IonDonos\Reconcile\Core\Choice;
+use IonDonos\Reconcile\Eloquent\ConflictKind;
 use IonDonos\Reconcile\Eloquent\ModelMerge;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Eloquent\RecordsMerged;
 use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Eloquent\Shared;
+use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\CannotMerge;
 use IonDonos\Reconcile\Exceptions\MergeBlocked;
 use IonDonos\Reconcile\Exceptions\StaleMerge;
@@ -93,6 +96,35 @@ function showLocks(): void
         protected function compileLock(Builder $query, $value): string
         {
             return $value === true ? '/* for update */' : '';
+        }
+    });
+}
+
+/**
+ * Leaves a column out of `select *`, as MySQL does with an invisible one. A query that names it still gets it, unless
+ * nothing may.
+ */
+function leaveOut(string $table, string $column, bool $alsoByName = false): void
+{
+    $visible = array_values(array_diff(Schema::getColumnListing($table), [$column]));
+    DB::connection()->setQueryGrammar(new class(DB::connection(), $table, $column, $visible, $alsoByName) extends SQLiteGrammar
+    {
+        /**
+         * @param  list<string>  $visible
+         */
+        public function __construct(Connection $connection, private string $table, private string $column, private array $visible, private bool $alsoByName)
+        {
+            parent::__construct($connection);
+        }
+
+        protected function compileColumns(Builder $query, $columns): ?string
+        {
+            if ($query->from === $this->table) {
+                $columns = $columns === ['*'] ? $this->visible : $columns;
+                $columns = $this->alsoByName ? array_filter($columns, fn ($column) => $this->wrap($column) !== $this->wrap($this->column)) : $columns;
+            }
+
+            return parent::compileColumns($query, $columns);
         }
     });
 }
@@ -916,7 +948,7 @@ describe('the transaction', function () {
     it('locks both records with one query, in the order of their keys', function (bool $turned) {
         showLocks();
         [$keep, $other] = $turned ? array_reverse(storedCustomers()) : storedCustomers();
-        expect(queriesInside(Reconcile::merge($keep, $other))[0])->toBe('select * from "customers" where "id" in (?, ?) order by "id" asc /* for update */');
+        expect(queriesInside(Reconcile::merge($keep, $other))[0])->toBe('select "'.implode('", "', Schema::getColumnListing('customers')).'" from "customers" where "id" in (?, ?) order by "id" asc /* for update */');
     })->with(['one way' => [false], 'the other way' => [true]]);
 
     it('locks every row it decides on', function (Closure $make, array $reads) {
@@ -957,6 +989,11 @@ describe('the transaction', function () {
 
             return Reconcile::merge($keep, $other)->pick('code', Choice::Take);
         }, ['/"member_badges"/', '/"members" where "id" in .*"id" = .*limit 1/']],
+        'a field that an event takes off the record' => [function () {
+            Customer::retrieved(fn (Customer $customer) => $customer->offsetUnset('phone'));
+
+            return Reconcile::merge(...storedCustomers(other: ['phone' => '06', 'nickname' => 'x']));
+        }, ['/^select "phone" from/']],
         'a type without a relation' => [
             fn () => Reconcile::merge(...twoTopics(fn (Reconciliation $r) => $r->relation('posts'))),
             ['/count.*"topicable_type" != /', '/distinct "topicable_type"/'],
@@ -1054,17 +1091,23 @@ describe('the transaction', function () {
         Customer::resolveRelationUsing('fixedInvoices', fn (Customer $customer) => new HasMany(
             (new Invoice)->setConnection('second')->newQuery(), $customer, 'invoices.customer_id', 'id',
         ));
-        Customer::$configure = fn (Reconciliation $r) => $r->relation('fixedInvoices', rowByRow: $rowByRow);
+        Customer::resolveRelationUsing('fixedComments', fn (Customer $customer) => new MorphMany(
+            (new Comment)->setConnection('second')->newQuery(), $customer, 'comments.commentable_type', 'comments.commentable_id', 'id',
+        ));
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('fixedInvoices', rowByRow: $rowByRow)->relation('fixedComments', rowByRow: $rowByRow);
         $name = method_exists(Connection::class, 'getDirectPdo') ? 'second::direct' : 'second::write';
         [$keep, $other] = array_map(fn (string $value): Customer => tap((new Customer)->setConnection($name)->fill(['name' => $value, 'phone' => $value === 'b' ? '06' : null]))->save(), ['a', 'b']);
         DB::connection('second')->table('invoices')->insert(['customer_id' => $other->id]);
+        DB::connection('second')->table('comments')->insert(['commentable_type' => Customer::class, 'commentable_id' => $other->id, 'body' => 'x']);
         $fail ? Customer::deleting(fn () => throw new RuntimeException('boom')) : null;
 
         try {
             $fail
                 ? expect(fn () => Reconcile::merge($keep, $other)->apply())->toThrow(RuntimeException::class, 'boom')
-                : Reconcile::merge($keep, $other)->apply();
-            expect(DB::connection('second')->table('invoices')->pluck('customer_id')->all())->toBe([$fail ? $other->id : $keep->id]);
+                // The schema is read per name of a connection, and has to be known before the records are locked.
+                : expect(preg_grep('/pragma/i', queriesInside(Reconcile::merge($keep, $other))))->toBe([]);
+            expect(DB::connection('second')->table('invoices')->pluck('customer_id')->all())->toBe([$fail ? $other->id : $keep->id])
+                ->and(DB::connection('second')->table('comments')->pluck('commentable_id')->all())->toBe([$fail ? $other->id : $keep->id]);
         } finally {
             unlink($file);
         }
@@ -1158,6 +1201,223 @@ describe('what comes out', function () {
             'deleted' => ['orders' => [], 'addresses' => [(string) $addresses[1]->id], 'profile' => []],
             'retired' => 'soft_delete',
         ]);
+    });
+});
+
+describe('a column that a query has to name', function () {
+    it('takes its value before the other record is deleted', function () {
+        Event::fake([RecordsMerged::class]);
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->retire(Retire::Delete), other: ['phone' => '06']);
+        leaveOut('customers', 'phone');
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('customers')->where('id', $keep->id)->value('phone'))->toBe('06')
+            ->and(DB::table('customers')->where('id', $other->id)->exists())->toBeFalse()
+            ->and($result->fieldsWritten['phone'])->toBe(['from' => null, 'to' => '06']);
+        Event::assertDispatched(RecordsMerged::class, fn (RecordsMerged $event): bool => [$event->kept->phone, $event->retired->phone] === ['06', '06']);
+    });
+
+    it('moves its value when it has to be unique', function () {
+        [$keep, $other] = twoVendors([], ['email' => 'a@x.nl']);
+        leaveOut('vendors', 'email');
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('vendors')->whereIn('id', [$keep->id, $other->id])->orderBy('id')->pluck('email')->all())->toBe(['a@x.nl', null])
+            ->and($result->uniqueValuesMoved)->toBe(['email' => 'a@x.nl']);
+    });
+
+    it('finds the conflict that its value makes', function (string $table, string $column, ConflictKind $kind, Closure $make) {
+        $merge = $make(fn () => leaveOut($table, $column));
+        expect(array_column($merge->preview()->conflicts, 'kind'))->toContain($kind);
+        expectNothingWritten($merge, MergeBlocked::class);
+    })->with([
+        'in a unique index' => ['vendors', 'region', ConflictKind::UniqueValueHeldElsewhere, function (Closure $leaveOut) {
+            [$keep, $other] = twoVendors(['region' => 'south'], ['email' => 'a@x.nl']);
+            Vendor::create(vendorRow(email: 'a@x.nl', region: 'south'));
+            $leaveOut();
+
+            return Reconcile::merge($keep, $other);
+        }],
+        'in a link to itself' => ['members', 'referrer_id', ConflictKind::SelfLink, function (Closure $leaveOut) {
+            [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('members', 'referrer_id'));
+            $other->update(['referrer_id' => $keep->id]);
+            $leaveOut();
+
+            return Reconcile::merge($keep, $other);
+        }],
+        'where rows point at it' => ['members', 'code', ConflictKind::UniqueValueReferenced, function (Closure $leaveOut) {
+            [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->ignoreLink('member_badges', 'member_code'), other: ['code' => 'b']);
+            DB::table('member_badges')->insert(['member_code' => 'b']);
+            $leaveOut();
+
+            return Reconcile::merge($keep, $other);
+        }],
+    ]);
+
+    it('sees that a record is retired', function (Closure $make) {
+        [$keep, $other] = $make();
+        expect(fn () => Reconcile::merge($keep, $other))->toThrow(CannotMerge::class, 'the other record is already retired');
+    })->with([
+        'by a mark' => [function () {
+            $vendors = twoVendors([], ['merged_into_id' => 77]);
+            leaveOut('vendors', 'merged_into_id');
+
+            return $vendors;
+        }],
+        'by a soft delete' => [function () {
+            $customers = storedCustomers(other: ['deleted_at' => '2026-01-01 00:00:00']);
+            leaveOut('customers', 'deleted_at');
+
+            return $customers;
+        }],
+        'when an event takes the mark off the record' => [function () {
+            Vendor::retrieved(fn (Vendor $vendor) => $vendor->offsetUnset('merged_into_id'));
+
+            return twoVendors([], ['merged_into_id' => 77]);
+        }],
+        'when an event takes the soft delete off the record' => [function () {
+            Customer::retrieved(fn (Customer $customer) => $customer->offsetUnset('deleted_at'));
+            $make = fn (array $values): Customer => Customer::create(['name' => 'x', ...$values]);
+
+            return [$make([]), $make(['deleted_at' => '2026-01-01 00:00:00'])];
+        }],
+    ]);
+
+    it('gives the events of related rows every column', function (string $relation, Closure $give, string $table, string $column, string $event) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($relation, shared: Shared::Delete, rowByRow: true));
+        $row = $give($keep, $other);
+        leaveOut($table, $column);
+        $seen = [];
+        Event::listen("eloquent.{$event}: ".$row, function (Model $row) use (&$seen, $column) {
+            $seen[] = $row->getAttributes()[$column] ?? 'missing';
+        });
+        Reconcile::merge($keep, $other)->apply();
+        expect($seen)->toBe(['x']);
+    })->with([
+        'child rows that move' => ['orders', function (Customer $keep, Customer $other) {
+            $other->orders()->create(['status' => 'x']);
+
+            return Order::class;
+        }, 'orders', 'status', 'saving'],
+        'a child row that is deleted' => ['profile', function (Customer $keep, Customer $other) {
+            $keep->profile()->create(['bio' => 'y']);
+            $other->profile()->create(['bio' => 'x']);
+
+            return Profile::class;
+        }, 'profiles', 'bio', 'deleting'],
+        'pivot rows that move' => ['castTags', function (Customer $keep, Customer $other) {
+            $other->tags()->attach(Tag::create(['name' => 'x']), ['role' => 'x']);
+
+            return CastTag::class;
+        }, 'customer_tag', 'role', 'saving'],
+    ]);
+
+    it('leaves a paired row alone that was soft-deleted before', function (Closure $hide) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', ['status'], Shared::Delete));
+        $keep->orders()->create(['status' => 'open']);
+        $row = $other->orders()->create(['status' => 'open', 'deleted_at' => '2026-01-01 00:00:00']);
+        $hide();
+        Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('orders')->where('id', $row->id)->value('deleted_at'))->toBe('2026-01-01 00:00:00');
+    })->with([
+        'left out of select *' => [fn () => leaveOut('orders', 'deleted_at')],
+        'taken off by an event' => [fn () => Order::retrieved(fn (Order $order) => $order->offsetUnset('deleted_at'))],
+    ]);
+
+    it('names every column, for the plan and under the lock', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true)->relation('tags', rowByRow: true)
+            ->relation('addresses', ['line_1'], Shared::Delete), other: ['phone' => '06', 'email' => 'a@x.nl']);
+        $other->orders()->create(['status' => 'open']);
+        $other->tags()->attach(Tag::create(['name' => 'x']));
+        foreach ([$keep, $other] as $customer) {
+            $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+        }
+        $queries = [];
+        DB::listen(function (QueryExecuted $query) use (&$queries) {
+            $queries[] = $query->sql;
+        });
+        $data = Reconcile::merge($keep, $other)->toArray();
+        ModelMerge::fromArray($data)->apply();
+        $columns = '"'.implode('", "', Schema::getColumnListing('customers')).'"';
+        $records = array_values(preg_grep('/^select "id", "name", .* from "customers"/', $queries));
+        expect(preg_grep('/^select ("\w+"\.)?\*/', $queries))->toBe([])
+            // Twice for each plan, then locked: for the check, to retire the other one and for what is stored in the end.
+            ->and(count($records))->toBe(7)->and(array_unique(array_map(fn (string $sql): string => strstr($sql, ' from', true), $records)))->toBe(["select {$columns}"]);
+    });
+
+    it('reads a column whose name Laravel would take apart', function (string $column) {
+        $name = '"'.str_replace('"', '""', $column).'"';
+        DB::statement("alter table customers add column {$name} varchar");
+        [$keep, $other] = storedCustomers(other: ['phone' => '06']);
+        DB::statement("update customers set {$name} = 'x'");
+        Reconcile::merge($keep, $other)->apply();
+        $stored = (array) DB::table('customers')->find($keep->id);
+        expect($stored['phone'])->toBe('06')->and($stored[$column])->toBe('x');
+    })->with(['old.phone', 'phone as was', 'phone->old', 'say "hi"']);
+
+    it('reads a generated column and never writes it', function () {
+        Schema::table('customers', fn (Blueprint $table) => $table->string('name_key')->virtualAs('lower(name)'));
+        [$keep, $other] = storedCustomers(other: ['name' => 'B']);
+        $merge = Reconcile::merge($keep, $other)->pick('name', Choice::Take);
+        DB::enableQueryLog();
+        $result = $merge->apply();
+        $queries = array_column(DB::getQueryLog(), 'query');
+        expect(preg_grep('/^select .*"name_key"/', $queries))->not->toBe([])->and(preg_grep('/^update .*name_key/', $queries))->toBe([])
+            ->and(array_keys($result->fieldsWritten))->toBe(['name'])
+            ->and(DB::table('customers')->where('id', $keep->id)->value('name_key'))->toBe('b');
+    });
+
+    it('stops when a column can\'t be read at all', function (Closure $make, string $table, string $column, string $class) {
+        $merge = Reconcile::merge(...$make());
+        leaveOut($table, $column, alsoByName: true);
+        expectNothingWritten($merge, CannotDescribe::class, $class, $column);
+        expect(fn () => ModelMerge::fromArray($merge->toArray()))->toThrow(CannotDescribe::class, $column);
+    })->with([
+        'a field' => [fn () => storedCustomers(other: ['phone' => '06']), 'customers', 'phone', Customer::class],
+        'a hidden field' => [fn () => storedCustomers(), 'customers', 'secret', Customer::class],
+        'the key' => [fn () => storedCustomers(), 'customers', 'id', Customer::class],
+        'a field of a row that pairs' => [function () {
+            $customers = storedCustomers(fn (Reconciliation $r) => $r->relation('addresses', ['line_1']));
+            array_map(fn (Customer $customer) => $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']), $customers);
+
+            return $customers;
+        }, 'addresses', 'city', Address::class],
+    ]);
+
+    it('stops before it saves a row that can\'t be read in full', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true), other: ['phone' => '06']);
+        $other->orders()->create(['status' => 'open']);
+        $merge = Reconcile::merge($keep, $other);
+        leaveOut('orders', 'archived', alsoByName: true);
+        expectNothingWritten($merge, CannotDescribe::class, Order::class, 'archived');
+    });
+
+    it('stops when the table has no such column', function (Closure $make, string $column) {
+        [$keep, $other] = $make();
+        expect(fn () => Reconcile::merge($keep, $other))->toThrow(CannotDescribe::class, $keep::class.": cannot describe {$column}");
+    })->with([
+        'to mark' => [fn () => twoVendors([], [], fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into')), 'merged_into'],
+        'to soft-delete' => [function () {
+            $model = new class extends Customer
+            {
+                public const string DELETED_AT = 'removed_at';
+
+                protected $table = 'customers';
+            };
+
+            return array_map(fn (Customer $customer): Customer => $model->newFromBuilder($customer->getAttributes()), storedCustomers(fn () => null));
+        }, 'removed_at'],
+    ]);
+
+    it('stops when an event takes a compared column off a related row', function () {
+        $customers = storedCustomers(fn (Reconciliation $r) => $r->relation('addresses', ['line_1']));
+        array_map(fn (Customer $customer) => $customer->addresses()->create(['line_1' => 'Main 1', 'city' => "city of {$customer->id}"]), $customers);
+        Address::retrieved(fn (Address $address) => $address->offsetUnset('city'));
+        expect(fn () => Reconcile::merge(...$customers))->toThrow(CannotDescribe::class, Address::class.': cannot describe city');
+    });
+
+    it('stops when the database names no columns', function () {
+        [$keep, $other] = twoVendors([], []);
+        $keep->setTable('nowhere');
+        expect(fn () => Reconcile::merge($keep, $other))->toThrow(CannotDescribe::class, 'nowhere');
     });
 });
 

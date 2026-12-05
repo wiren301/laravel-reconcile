@@ -73,7 +73,7 @@ final readonly class Fingerprint
 
         foreach ($row->shape->fields as $field) {
             // Not getAttributes(): after a read through a class cast that writes the cast back, encrypted anew each time.
-            $fields[$field->name] = $this->bytes($row->source instanceof Model ? $row->source->getRawOriginal($field->name) : $row->value($field->name));
+            $fields[$field->name] = $this->bytes($row->source instanceof Model ? StoredValue::of($row->source, $field->name) : $row->value($field->name));
         }
 
         return $fields;

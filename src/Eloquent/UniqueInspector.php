@@ -208,7 +208,7 @@ final readonly class UniqueInspector
                 }
 
                 foreach ($clearable as $column) {
-                    $moves[$column] = $other->getRawOriginal($column);
+                    $moves[$column] = StoredValue::of($other, $column);
                 }
             }
         }
@@ -227,7 +227,7 @@ final readonly class UniqueInspector
         $query = $keep->newModelQuery()->toBase()->useWritePdo()->where($keep->getKeyName(), '!=', ModelDescriber::keyOf($keep));
 
         foreach ($columns as $column) {
-            $value = (in_array($column, $taken, true) ? $other : $keep)->getRawOriginal($column);
+            $value = StoredValue::of(in_array($column, $taken, true) ? $other : $keep, $column);
 
             if ($value === null) {
                 return null;

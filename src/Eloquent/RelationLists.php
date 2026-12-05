@@ -250,7 +250,7 @@ final readonly class RelationLists
 
             $rows[] = [
                 'key' => $this->sameness->itemKey($item, $snapshot, $parent::class, $field->name)->id(),
-                'identity' => $model->getAttributes()[$identity] ?? null,
+                'identity' => StoredValue::of($model, $identity),
                 'snapshot' => $snapshot,
             ];
         }

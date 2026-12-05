@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
 use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Exceptions\CannotDescribe;
 
 final class CastTypes
 {
@@ -56,7 +57,9 @@ final class CastTypes
         $values = [];
 
         foreach ($columns as $column) {
-            $raw = $attributes[$column] ?? null;
+            $raw = array_key_exists($column, $attributes)
+                ? $attributes[$column]
+                : throw CannotDescribe::field($model::class, $column, 'the record was read without it');
             $cast = $casts[$column] ?? null;
 
             $values[$column] = $raw !== null && is_string($cast) && self::fieldType($cast) !== null

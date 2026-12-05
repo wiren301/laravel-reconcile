@@ -18,6 +18,7 @@ final readonly class ModelMergeWriter
         private SchemaCache $schema,
         private ModelDescriber $describer,
         private OverlapInspector $overlaps,
+        private RowReader $reader,
     ) {}
 
     /**
@@ -52,6 +53,8 @@ final readonly class ModelMergeWriter
         foreach ($settings->relations() as $relation) {
             $place = RelationLists::place($model, $relation->name);
             $this->schema->indexes($this->schema->connectionName($place['related']), $place['table']);
+            // Rows are written over the connection of the records, which can be another name for the same one.
+            $this->schema->columns($connection, $place['table']);
         }
     }
 
@@ -65,7 +68,7 @@ final readonly class ModelMergeWriter
     {
         $records = [];
 
-        foreach ($model->newModelQuery()->whereIn($model->getKeyName(), $keys)->orderBy($model->getKeyName())->lockForUpdate()->get() as $record) {
+        foreach ($this->reader->models($model->newModelQuery()->whereIn($model->getKeyName(), $keys)->orderBy($model->getKeyName())->lockForUpdate()) as $record) {
             $records[ModelDescriber::keyOf($record) ?? ''] = $record;
         }
 
@@ -146,7 +149,7 @@ final readonly class ModelMergeWriter
         $writers = $deleted = [];
 
         foreach ($relations as $name => $relation) {
-            $writer = new RelatedRowWriter($work->other, $work->otherKey, $work->keepKey, $name);
+            $writer = new RelatedRowWriter($this->reader, $work->other, $work->otherKey, $work->keepKey, $name);
 
             if (! $this->isMoved($writer, $writers, $work->other)) {
                 $writer->move($work->moving[$name], $work->staying[$name] === [] && $work->deleting[$name] === [], $relation->rowByRow);
@@ -224,7 +227,7 @@ final readonly class ModelMergeWriter
         $values = [];
 
         foreach ($columns as $column) {
-            $values[$column] = $record->getRawOriginal($column);
+            $values[$column] = StoredValue::of($record, $column);
         }
 
         return $values;

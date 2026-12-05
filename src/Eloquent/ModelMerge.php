@@ -339,10 +339,9 @@ final readonly class ModelMerge
         }
 
         foreach (['kept' => $keep, 'other' => $other] as $side => $record) {
-            $isTrashed = method_exists($record, 'trashed') && $record->trashed();
-            $isMarked = $markColumn !== null && ($record->getAttributes()[$markColumn] ?? null) !== null;
+            $isMarked = $markColumn !== null && StoredValue::of($record, $markColumn) !== null;
 
-            if ($isTrashed || $isMarked) {
+            if ($isMarked || StoredValue::isTrashed($record)) {
                 throw CannotMerge::retired($keep::class, $keys[0], $keys[1], $side);
             }
         }
@@ -367,11 +366,12 @@ final readonly class ModelMerge
     }
 
     /**
-     * As fresh() reads it, without the relations and counts the model always loads along.
+     * With every column of its table, and without the relations and counts the model always loads along.
      */
     private static function stored(Model $model, int|string|null $key): ?Model
     {
-        return $key === null ? null : $model->newModelQuery()->useWritePdo()->whereKey($key)->first();
+        return $key === null ? null : Container::getInstance()->make(RowReader::class)
+            ->models($model->newModelQuery()->useWritePdo()->whereKey($key)->limit(1))[0] ?? null;
     }
 
     private static function key(Model $stored): int|string

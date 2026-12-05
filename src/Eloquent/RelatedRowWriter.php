@@ -33,6 +33,7 @@ final readonly class RelatedRowWriter
     private HasMany|HasOne|MorphMany|MorphOne|BelongsToMany $relation;
 
     public function __construct(
+        private RowReader $reader,
         private Model $other,
         private int|string $otherKey,
         private int|string $keepKey,
@@ -85,9 +86,7 @@ final readonly class RelatedRowWriter
             }
 
             foreach ($this->rows($batch) as $row) {
-                $isTrashed = method_exists($row, 'trashed') && $row->trashed();
-
-                if (! $isTrashed && ! $row->delete()) {
+                if (! StoredValue::isTrashed($row) && ! $row->delete()) {
                     throw $this->cancelled($row, 'delete');
                 }
             }
@@ -135,14 +134,16 @@ final readonly class RelatedRowWriter
         $rows = [];
 
         if ($this->relation instanceof BelongsToMany) {
-            foreach ($this->table($this->otherKey, $keys)->orderBy($this->place['rowKey'])->lockForUpdate()->get() as $attributes) {
+            $query = $this->table($this->otherKey, $keys)->orderBy($this->place['rowKey'])->lockForUpdate();
+
+            foreach ($this->reader->rows($query, $this->relation->newPivot()) as $attributes) {
                 $row = $this->relation->newPivot(get_object_vars($attributes), true);
                 // It would go by the columns of the record for these. changes() has the ones of the relation.
                 $row->timestamps = false;
                 $rows[] = $row;
             }
         } else {
-            $rows = array_values($this->models($keys)->orderBy($this->place['rowKey'])->lockForUpdate()->get()->all());
+            $rows = $this->reader->models($this->models($keys)->orderBy($this->place['rowKey'])->lockForUpdate());
         }
 
         $this->expect(count($keys), count($rows));

@@ -74,7 +74,7 @@ final readonly class LinkInspector
             $conflicts[] = $this->changedValue($link, $other, $cleared, 'needs it cleared on');
 
             // With a cascade, rows follow their record to its new value. Following it to an empty one empties their link.
-            $values = array_map(fn (string $field): mixed => $other->getRawOriginal($field), array_intersect($link['foreign_columns'], $taken));
+            $values = array_map(fn (string $field): mixed => StoredValue::of($other, $field), array_intersect($link['foreign_columns'], $taken));
             $isFollowed = $link['on_update'] === 'cascade' && ! in_array(null, $values, true);
             $conflicts[] = $isFollowed ? null : $this->changedValue($link, $keep, $taken, 'replaces it on');
         }
@@ -211,7 +211,7 @@ final readonly class LinkInspector
         $query = $this->schema->rows($this->schema->connectionName($record), $link['table']);
 
         foreach ($link['columns'] as $position => $column) {
-            $value = $record->getRawOriginal($link['foreign_columns'][$position]);
+            $value = StoredValue::of($record, $link['foreign_columns'][$position]);
 
             // where(column, null) would become "is null", and a foreign key with a null in it points at nothing.
             if ($value === null) {

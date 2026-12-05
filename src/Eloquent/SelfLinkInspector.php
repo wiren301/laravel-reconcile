@@ -82,7 +82,7 @@ final readonly class SelfLinkInspector
         $query = $keep->newModelQuery()->toBase()->useWritePdo()->whereIn($keep->getKeyName(), [$keepKey, ModelDescriber::keyOf($other)]);
 
         foreach ($link['columns'] as $position => $column) {
-            $value = (in_array($column, $taken, true) ? $other : $keep)->getRawOriginal($column);
+            $value = StoredValue::of(in_array($column, $taken, true) ? $other : $keep, $column);
 
             if ($value === null) {
                 return null;
@@ -157,9 +157,9 @@ final readonly class SelfLinkInspector
             }
 
             $target = match ($row->storedKey()) {
-                RelatedRow::text($keep->getRawOriginal($place['relatedKey'])) => self::KEPT,
+                RelatedRow::text(StoredValue::of($keep, $place['relatedKey'])) => self::KEPT,
                 // Only a pivot row makes the kept record point at the retired one; in a child table it is the other way round.
-                $place['isPivot'] ? RelatedRow::text($other->getRawOriginal($place['relatedKey'])) : null => self::RETIRED,
+                $place['isPivot'] ? RelatedRow::text(StoredValue::of($other, $place['relatedKey'])) : null => self::RETIRED,
                 default => null,
             };
 
