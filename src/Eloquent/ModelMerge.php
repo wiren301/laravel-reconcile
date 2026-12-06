@@ -65,7 +65,7 @@ final readonly class ModelMerge
             $describer,
             $sameness,
             $policy,
-        );
+        )->writable();
     }
 
     /**
@@ -346,8 +346,14 @@ final readonly class ModelMerge
             }
         }
 
-        if (($settings->retirement() ?? Retire::SoftDelete) === Retire::SoftDelete && ! method_exists($keep, 'getDeletedAtColumn')) {
-            throw CannotMerge::noRetirement($keep::class, ...$keys);
+        $retiredIn = match ($settings->retirement() ?? Retire::SoftDelete) {
+            Retire::Mark => $markColumn,
+            Retire::SoftDelete => method_exists($keep, 'getDeletedAtColumn') ? $keep->getDeletedAtColumn() : throw CannotMerge::noRetirement($keep::class, ...$keys),
+            Retire::Delete => null,
+        };
+
+        if (is_string($retiredIn) && ExactColumn::isTakenApart($retiredIn)) {
+            throw CannotMerge::unwritableColumn($keep::class, $keys[0], $keys[1], $retiredIn, 'retire the other record another way');
         }
 
         foreach ($settings->relations() as $relation) {
@@ -420,6 +426,22 @@ final readonly class ModelMerge
      */
     private function with(MergePlan $plan, array $pairedChoices): self
     {
-        return new self($this->keep, $this->other, $this->settings, $plan, $this->rows, $pairedChoices, $this->keepOnly, $this->fingerprint, $this->isLocking);
+        return (new self($this->keep, $this->other, $this->settings, $plan, $this->rows, $pairedChoices, $this->keepOnly, $this->fingerprint, $this->isLocking))->writable();
+    }
+
+    /**
+     * Not for a plan that is still to get its picks: they can keep the value that the pick policy takes.
+     */
+    private function writable(): self
+    {
+        foreach ($this->plan->changes() as $change) {
+            $column = $change->path();
+
+            if (count($change->segments) === 1 && $change->field->shape === null && ExactColumn::isTakenApart($column) && $this->plan->choice($column) === Choice::Take) {
+                throw CannotMerge::unwritableColumn($this->keep::class, self::key($this->keep), self::key($this->other), $column, 'keep the value of the kept record there, or leave the column out with ignore()');
+            }
+        }
+
+        return $this;
     }
 }
