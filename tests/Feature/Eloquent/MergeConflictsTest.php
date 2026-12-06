@@ -1240,6 +1240,21 @@ describe('a link that a relation covers for one type of row', function () {
 });
 
 describe('a column with an odd name', function () {
+    it('counts with the value that is kept there', function (string $column) {
+        $name = '"'.str_replace('"', '""', $column).'"';
+        DB::statement("alter table vendors add column {$name} varchar");
+        DB::statement("create unique index vendors_odd on vendors (region, {$name})");
+        Vendor::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id');
+        [$keep, $other, $third] = array_map(fn (string $region): Vendor => Vendor::create(vendorRow(region: $region)), ['south', 'north', 'north']);
+        DB::statement("update vendors set {$name} = 'x' where id != {$other->id}");
+        $merge = Reconcile::merge($keep, $other)->pick('region', Choice::Take);
+        expect(conflictsIn($merge->preview()))->toBe(["unique_value_held_elsewhere vendors(region,{$column}) 1"]);
+
+        $third->delete();
+        $merge->apply();
+        expect((array) DB::table('vendors')->find($keep->id))->toMatchArray(['region' => 'north', $column => 'x']);
+    })->with(['old.phone', 'phone->old', 'phone as was', 'say "hi"', '2024', '0']);
+
     it('gives a relation the value of its own record', function () {
         DB::statement('alter table customers add column "2024" varchar');
         $seen = [];
