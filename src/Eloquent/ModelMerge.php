@@ -183,8 +183,7 @@ final readonly class ModelMerge
             $staying[$row->relation][] = ['key' => $row->key, 'reason' => $row->reason()];
         }
 
-        // PHP made a number of a column that is called 2024.
-        $taken = array_map(strval(...), array_keys($fieldChoices, Choice::Take->value, true));
+        $taken = array_keys($fieldChoices, Choice::Take->value, true);
         $container = Container::getInstance();
         $locking = ['isLocking' => $this->isLocking];
         $linkInspector = $container->make(LinkInspector::class, $locking);
@@ -353,17 +352,23 @@ final readonly class ModelMerge
             Retire::Delete => null,
         };
 
-        if (is_string($retiredIn) && ExactColumn::isTakenApart($retiredIn)) {
+        if (is_string($retiredIn) && ! ExactColumn::isWritable($retiredIn)) {
             throw CannotMerge::unwritableColumn($keep::class, $keys[0], $keys[1], $retiredIn, 'retire the other record another way');
         }
 
         foreach ($settings->relations() as $relation) {
             $link = RelationLists::resolve($keep, $relation->name);
             $column = RelationLists::recordKeyName($link);
+            $linkColumn = RelationLists::place($keep, $relation->name)['column'];
             $connection = self::connection($link->getRelated());
 
             if ($column !== $keep->getKeyName()) {
                 throw CannotMerge::linkedOnAnotherColumn($keep::class, $keys[0], $keys[1], $relation->name, $column);
+            }
+
+            // A JSON path is no name either, but Laravel finds the rows by it in the same place as it writes it.
+            if (ExactColumn::isNumber($linkColumn)) {
+                throw CannotMerge::unwritableColumn($keep::class, $keys[0], $keys[1], $linkColumn, sprintf('the relation %s links by it, so don\'t name that relation', $relation->name));
             }
 
             if (ConnectionName::withoutSuffix($connection) !== ConnectionName::withoutSuffix(self::connection($keep))) {
@@ -438,8 +443,8 @@ final readonly class ModelMerge
         foreach ($this->plan->changes() as $change) {
             $column = $change->path();
 
-            if (count($change->segments) === 1 && $change->field->shape === null && ExactColumn::isTakenApart($column) && $this->plan->choice($column) === Choice::Take) {
-                throw CannotMerge::unwritableColumn($this->keep::class, self::key($this->keep), self::key($this->other), $column, 'keep the value of the kept record there, or leave the column out with ignore()');
+            if (count($change->segments) === 1 && $change->field->shape === null && ! ExactColumn::isWritable($column) && $this->plan->choice($column) === Choice::Take) {
+                throw CannotMerge::unwritableColumn($this->keep::class, self::key($this->keep), self::key($this->other), $column, 'leave the column out with ignore(), or keep the value of the kept record there: with a pick policy, or with a pick on a plan that you have');
             }
         }
 

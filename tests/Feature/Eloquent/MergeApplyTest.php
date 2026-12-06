@@ -41,6 +41,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Invoice;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Label;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Parcel;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Profile;
 use IonDonos\Reconcile\Tests\Fixtures\Models\ScoredCustomer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
@@ -1389,12 +1390,29 @@ describe('a column that a query has to name', function () {
         expect($merge->picks()[$column])->toBe('keep')->and($stored['phone'])->toBe('06')->and($stored[$column])->toBe("value {$keep->id}");
     })->with(['old.phone', 'phone as was', 'phone->old', 'say "hi"', '2024']);
 
+    it('never writes to column 0 what it takes from column 3', function (Closure $make, string $table) {
+        foreach (range(0, 3) as $hour) {
+            DB::statement("alter table {$table} add column \"{$hour}\" varchar");
+        }
+        [$keep, $other] = $make(fn (Reconciliation $r) => $r->retire(Retire::Delete));
+        DB::statement("update {$table} set \"0\" = 'kept' where id = {$keep->id}");
+        DB::statement("update {$table} set \"3\" = 'taken' where id = {$other->id}");
+        $before = everyRow();
+        expect(fn () => Reconcile::merge($keep, $other)->apply())->toThrow(CannotMerge::class, 'the column 3,')
+            ->and(everyRow())->toBe($before);
+    })->with([
+        'a model with timestamps' => [fn (Closure $configure) => storedCustomers($configure), 'customers'],
+        'a model without' => [fn (Closure $configure) => twoVendors([], [], $configure), 'vendors'],
+    ]);
+
     it('refuses to write one when the plan is made', function (string $column, string $index) {
         DB::statement("alter table customers add column \"{$column}\" varchar");
         DB::statement("create {$index} index odd_name on customers (\"{$column}\")");
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->retire(Retire::Delete), ['phone' => '06'], ['phone' => '07']);
         $refuses = fn (Closure $plan) => expect($plan)->toThrow(function (CannotMerge $e) use ($column, $keep, $other) {
-            expect($e->getMessage())->toContain(Customer::class." {$keep->id}", Customer::class." {$other->id}", $column);
+            expect($e->getMessage())->toContain(Customer::class." {$keep->id}", Customer::class." {$other->id}", "the column {$column},")
+                // There is no plan to pick on when the pick policy takes it.
+                ->toEndWith('leave the column out with ignore(), or keep the value of the kept record there: with a pick policy, or with a pick on a plan that you have.');
         });
         DB::statement("update customers set \"{$column}\" = 'old' where id = {$other->id}");
         $before = everyRow();
@@ -1410,7 +1428,7 @@ describe('a column that a query has to name', function () {
         $refuses(fn () => ModelMerge::fromArray(['picks' => [$column => 'take']] + $merge->toArray()));
         expect($merge->pick($column, Choice::Keep)->apply()->fieldsWritten)->toBe([])
             ->and(((array) DB::table('customers')->find($keep->id))[$column])->toBe('kept');
-    })->with(['old.phone', 'phone->old', 'phone as was', 'phone AS was'])->with(['plain' => [''], 'unique' => ['unique']]);
+    })->with(['old.phone', 'phone->old', 'phone as was', 'phone AS was', '2024', '0', '-5'])->with(['plain' => [''], 'unique' => ['unique']]);
 
     it('still moves a row that is named by a value with a dot', function () {
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('addresses', ['line_1']));
@@ -1439,29 +1457,69 @@ describe('a column that a query has to name', function () {
     });
 
     it('refuses to retire a record through one', function (Closure $make, string $column) {
-        [$keep, $other] = $make();
+        [$keep, $other] = $make($column);
         $before = everyRow();
-        expect(fn () => Reconcile::merge($keep, $other)->apply())->toThrow(function (CannotMerge $e) use ($keep, $column) {
-            expect($e->getMessage())->toContain($keep::class, $column);
+        expect(fn () => Reconcile::merge($keep, $other))->toThrow(function (CannotMerge $e) use ($keep, $column) {
+            expect($e->getMessage())->toContain($keep::class, "the column {$column},");
         })->and(everyRow())->toBe($before);
     })->with([
-        'by a mark' => [function () {
-            DB::statement('alter table vendors add column "old.merged_into_id" integer');
+        'by a mark' => [function (string $column) {
+            DB::statement("alter table vendors add column \"{$column}\" integer");
 
-            return twoVendors([], [], fn (Reconciliation $r) => $r->retire(Retire::Mark, 'old.merged_into_id'));
-        }, 'old.merged_into_id'],
-        'by a soft delete' => [function () {
-            DB::statement('alter table customers add column "old.deleted_at" datetime');
+            return twoVendors([], [], fn (Reconciliation $r) => $r->retire(Retire::Mark, $column));
+        }],
+        'by a soft delete' => [function (string $column) {
+            DB::statement("alter table customers add column \"{$column}\" datetime");
             $model = new class extends Customer
             {
-                public const string DELETED_AT = 'old.deleted_at';
+                public static string $deletedAt;
 
                 protected $table = 'customers';
+
+                public function getDeletedAtColumn(): string
+                {
+                    return self::$deletedAt ?? 'deleted_at';
+                }
             };
+            $model::$deletedAt = $column;
 
             return array_map(fn (int $n): Customer => $model->newFromBuilder(DB::table('customers')->where('id', DB::table('customers')->insertGetId(['name' => "c{$n}"]))->sole()), [1, 2]);
-        }, 'old.deleted_at'],
+        }],
+    ])->with(['old.retired', '3']);
+
+    it('refuses to move rows that link by a number', function (Closure $relation, string $table) {
+        DB::statement("alter table {$table} add column \"3\" integer");
+        Customer::resolveRelationUsing('odd', $relation);
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('odd'));
+        $other->orders()->create(['status' => 'open']);
+        $other->tags()->attach(Tag::create(['name' => 'x']));
+        DB::statement("update {$table} set \"3\" = {$other->id}");
+        $before = everyRow();
+        expect(fn () => Reconcile::merge($keep, $other))->toThrow(function (CannotMerge $e) {
+            expect($e->getMessage())->toContain(Customer::class, 'the column 3,', 'the relation odd');
+        })->and(everyRow())->toBe($before)->and(Reconcile::diff($keep, $other)->find('odd[1]'))->not->toBeNull();
+    })->with([
+        'child rows' => [fn (Customer $customer) => $customer->hasMany(Order::class, '3'), 'orders'],
+        'pivot rows' => [fn (Customer $customer) => $customer->belongsToMany(Tag::class, 'customer_tag', '3'), 'customer_tag'],
     ]);
+
+    it('still moves rows that link by a JSON path', function () {
+        twoLinks(isPivot: false, hasStringKeys: false);
+        Schema::table('parcels', fn (Blueprint $table) => $table->json('meta')->nullable());
+        Customer::resolveRelationUsing('metaParcels', fn (Customer $customer) => $customer->hasMany(Parcel::class, 'meta->customer_id'));
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('metaParcels'));
+        DB::table('parcels')->insert(['code' => 1, 'label' => 'x', 'meta' => json_encode(['customer_id' => $other->id])]);
+        Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('parcels')->value('meta'))->toBe(json_encode(['customer_id' => $keep->id]));
+    });
+
+    it('takes a column whose name only looks like a number', function (string $column) {
+        DB::statement("alter table customers add column \"{$column}\" varchar");
+        [$keep, $other] = storedCustomers();
+        DB::statement("update customers set \"{$column}\" = 'x' where id = {$other->id}");
+        expect(Reconcile::merge($keep, $other)->apply()->fieldsWritten)->toBe([$column => ['from' => null, 'to' => 'x']])
+            ->and(((array) DB::table('customers')->find($keep->id))[$column])->toBe('x');
+    })->with(['007', '1e3', '-0', '2024a']);
 
     it('merges past a column that is called by a number', function () {
         foreach (['customers', 'orders', 'customer_tag'] as $table) {

@@ -46,7 +46,7 @@ final class CannotMerge extends ReconcileException
 
     public static function unwritableColumn(string $class, int|string $keepKey, int|string $otherKey, string $column, string $wayOut): self
     {
-        return self::because($class, $keepKey, $class, $otherKey, sprintf('it would write to the column %s, and Laravel takes a name with a dot, an arrow or " as " in it for something else; %s', $column, $wayOut));
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('it would write to the column %s, and Laravel can write to another one when a name is a number or has a dot, an arrow or " as " in it; %s', $column, $wayOut));
     }
 
     public static function linkedOnAnotherColumn(string $class, int|string $keepKey, int|string $otherKey, string $relation, string $column): self

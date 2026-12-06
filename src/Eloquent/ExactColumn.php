@@ -14,12 +14,21 @@ final readonly class ExactColumn implements Expression
     public function __construct(private string $name) {}
 
     /**
-     * Whether Laravel reads more than one column's name in it. A query can be given the column itself, but the columns
-     * of an update are always names: `old.phone` would be written to `phone`.
+     * Whether an update by Laravel writes to the column itself. A query can be given the column as it is, but an update
+     * only takes names, and `old.phone` would be written to `phone`.
      */
-    public static function isTakenApart(string $name): bool
+    public static function isWritable(string $name): bool
     {
-        return preg_match('/\.|->| as /i', $name) === 1;
+        return preg_match('/\.|->| as /i', $name) !== 1 && ! self::isNumber($name);
+    }
+
+    /**
+     * Whether PHP makes a number of the name as an array key. Laravel merges the columns of an update with array_merge(),
+     * which counts such keys from 0 again: `2024` would be written to a column `0`.
+     */
+    public static function isNumber(string $name): bool
+    {
+        return (string) (int) $name === $name;
     }
 
     public function getValue(Grammar $grammar): string
