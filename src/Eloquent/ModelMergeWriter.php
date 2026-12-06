@@ -127,7 +127,8 @@ final readonly class ModelMergeWriter
     {
         $keep = $work->keep;
         $values = array_map(StoredValue::exact(...), $values);
-        $keep->setRawAttributes([...$keep->getAttributes(), ...$values]);
+        // Not a spread, which renumbers a column that is called 2024.
+        $keep->setRawAttributes(array_replace($keep->getAttributes(), $values));
 
         // A save leaves out a value that the model's cast takes for the old one, such as another moment in the same second.
         $skipped = array_diff_key($values, $keep->getDirty());

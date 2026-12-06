@@ -43,7 +43,7 @@ final readonly class RelationLists
     {
         // On a copy: a relation this method reads would stay loaded on the record, and would be empty when the
         // record was loaded without the column it goes by.
-        $copy = (clone $model)->setRawAttributes([...$model->getAttributes(), ...$raw]);
+        $copy = (clone $model)->setRawAttributes(array_replace($model->getAttributes(), $raw));
         $relation = $model->isRelation($name) ? $copy->{$name}() : null;
 
         if (! $relation instanceof Relation) {

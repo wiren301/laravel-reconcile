@@ -183,7 +183,8 @@ final readonly class ModelMerge
             $staying[$row->relation][] = ['key' => $row->key, 'reason' => $row->reason()];
         }
 
-        $taken = array_keys($fieldChoices, Choice::Take->value, true);
+        // PHP made a number of a column that is called 2024.
+        $taken = array_map(strval(...), array_keys($fieldChoices, Choice::Take->value, true));
         $container = Container::getInstance();
         $locking = ['isLocking' => $this->isLocking];
         $linkInspector = $container->make(LinkInspector::class, $locking);

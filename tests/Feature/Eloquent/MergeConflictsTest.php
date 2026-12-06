@@ -1239,6 +1239,39 @@ describe('a link that a relation covers for one type of row', function () {
     });
 });
 
+describe('a column that is called by a number', function () {
+    it('counts with the value that is taken', function () {
+        DB::statement('alter table vendors add column "2024" varchar');
+        DB::statement('create unique index vendors_year on vendors (region, "2024")');
+        Vendor::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id');
+        [$keep, $other, $third] = array_map(fn (string $region): Vendor => Vendor::create(vendorRow(region: $region)), ['south', 'north', 'south']);
+        DB::statement("update vendors set \"2024\" = 'x' where id in ({$other->id}, {$third->id})");
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['unique_value_held_elsewhere vendors(region,2024) 1']);
+    });
+
+    it('sees that it would make the record point at itself', function (string $references) {
+        DB::statement("alter table members add column \"2024\" integer {$references}");
+        Member::resolveRelationUsing('byYear', fn (Member $member) => $member->hasMany(Member::class, '2024'));
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->relation('byYear'));
+        DB::statement("update members set \"2024\" = {$keep->id} where id = {$other->id}");
+        expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toContain('self_link members(2024) 1');
+    })->with(['with a foreign key' => ['references members (id)'], 'without one' => ['']]);
+
+    it('gives a relation the value of its own record', function () {
+        DB::statement('alter table customers add column "2024" varchar');
+        $seen = [];
+        Customer::resolveRelationUsing('yearOrders', function (Customer $customer) use (&$seen) {
+            $seen[] = $customer->getAttributes()['2024'] ?? null;
+
+            return $customer->hasMany(Order::class);
+        });
+        [$keep, $other] = customerPair(fn (Reconciliation $r) => $r->relation('yearOrders'));
+        DB::statement("update customers set \"2024\" = 'x'");
+        Reconcile::diff($keep->fresh(), $other->fresh());
+        expect($seen)->toContain('x');
+    });
+});
+
 describe('two relations over one table', function () {
     it('compares the picks for a row that two links hold', function (array $choices, int $count, bool $isPivot, bool $hasStringKeys, bool $turned) {
         $add = twoLinks($isPivot, $hasStringKeys);

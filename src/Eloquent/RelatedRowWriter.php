@@ -114,7 +114,7 @@ final readonly class RelatedRowWriter
     {
         foreach ($this->rows($keys) as $row) {
             // As stored, because a mutator or a cast of the row could make another key of it.
-            $row->setRawAttributes([...$row->getAttributes(), ...$this->changes()]);
+            $row->setRawAttributes(array_replace($row->getAttributes(), $this->changes()));
 
             if (! $row->save()) {
                 throw $this->cancelled($row, 'save');

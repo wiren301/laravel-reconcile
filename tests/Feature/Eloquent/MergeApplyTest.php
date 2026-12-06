@@ -1387,7 +1387,7 @@ describe('a column that a query has to name', function () {
         $merge->apply();
         $stored = (array) DB::table('customers')->find($keep->id);
         expect($merge->picks()[$column])->toBe('keep')->and($stored['phone'])->toBe('06')->and($stored[$column])->toBe("value {$keep->id}");
-    })->with(['old.phone', 'phone as was', 'phone->old', 'say "hi"']);
+    })->with(['old.phone', 'phone as was', 'phone->old', 'say "hi"', '2024']);
 
     it('refuses to write one when the plan is made', function (string $column, string $index) {
         DB::statement("alter table customers add column \"{$column}\" varchar");
@@ -1462,6 +1462,22 @@ describe('a column that a query has to name', function () {
             return array_map(fn (int $n): Customer => $model->newFromBuilder(DB::table('customers')->where('id', DB::table('customers')->insertGetId(['name' => "c{$n}"]))->sole()), [1, 2]);
         }, 'old.deleted_at'],
     ]);
+
+    it('merges past a column that is called by a number', function () {
+        foreach (['customers', 'orders', 'customer_tag'] as $table) {
+            DB::statement("alter table {$table} add column \"2024\" varchar");
+        }
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true)->relation('castTags', rowByRow: true), other: ['phone' => '06']);
+        $other->orders()->create(['status' => 'open']);
+        $other->tags()->attach(Tag::create(['name' => 'x']));
+        foreach (['customers', 'orders', 'customer_tag'] as $table) {
+            DB::statement("update {$table} set \"2024\" = 'x'");
+        }
+        Reconcile::merge($keep, $other)->apply();
+        expect(((array) DB::table('customers')->find($keep->id)))->toMatchArray(['phone' => '06', '2024' => 'x'])
+            ->and((array) DB::table('orders')->sole())->toMatchArray(['customer_id' => $keep->id, '2024' => 'x'])
+            ->and((array) DB::table('customer_tag')->sole())->toMatchArray(['customer_id' => $keep->id, '2024' => 'x']);
+    });
 
     it('reads a generated column and never writes it', function () {
         Schema::table('customers', fn (Blueprint $table) => $table->string('name_key')->virtualAs('lower(name)'));
