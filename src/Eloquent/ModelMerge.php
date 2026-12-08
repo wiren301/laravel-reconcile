@@ -192,13 +192,16 @@ final readonly class ModelMerge
         $overlaps = $container->make(OverlapInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
         $uniques = $container->make(UniqueInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
+        $cleared = array_keys($uniques['moves']);
+        $deletes = $container->make(DeletedRowInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken, $cleared);
+
         return new MergePreview(
             $fields,
             $fieldChoices,
             $moving,
             $staying,
             $paired,
-            [...$links['conflicts'], ...$selfLinks, ...$overlaps, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, array_keys($uniques['moves']))],
+            [...$links['conflicts'], ...$deletes, ...$selfLinks, ...$overlaps, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, $cleared)],
             $links['notes'],
             $uniques['moves'],
         );
@@ -267,7 +270,9 @@ final readonly class ModelMerge
             $deleting[$row->relation][] = $row->storedKey();
         }
 
-        return new MergeWork($keep, self::key($keep), $other, self::key($other), $now->settings, $now->preview(), $moving, $staying, $deleting);
+        $steps = $container->make(DeletedRowInspector::class, ['isLocking' => true])->steps($keep, $other, $now->settings, $movingRows, $deletingRows);
+
+        return new MergeWork($keep, self::key($keep), $other, self::key($other), $now->settings, $now->preview(), $moving, $staying, $deleting, $steps);
     }
 
     /**

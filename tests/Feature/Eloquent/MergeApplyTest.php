@@ -52,21 +52,6 @@ beforeEach(fn () => Customer::$configure = fn (Reconciliation $r) => $r->relatio
     ->relation('addresses', pairOn: ['line_1'])->relation('profile')->relation('comments')->relation('avatar')->relation('labels'));
 
 /**
- * Every row of every table, to see that a merge that stopped changed nothing.
- *
- * @return array<string, list<array<string, mixed>>>
- */
-function everyRow(?string $connection = null): array
-{
-    $tables = array_column(Schema::connection($connection)->getTables(), 'name');
-
-    return array_combine($tables, array_map(
-        fn (string $table): array => array_map(fn (stdClass $row): array => (array) $row, DB::connection($connection)->select("select * from \"{$table}\"")),
-        $tables,
-    ));
-}
-
-/**
  * @param  array<string, mixed>  $keep
  * @param  array<string, mixed>  $other
  * @return array{Customer, Customer}
@@ -88,20 +73,6 @@ function twoVendors(array $keep, array $other, ?Closure $configure = null): arra
     Vendor::$configure = $configure ?? fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id');
 
     return [Vendor::create([...vendorRow(), ...$keep]), Vendor::create([...vendorRow(), ...$other])];
-}
-
-/**
- * Shows a lock in the queries. SQLite has none and leaves it out.
- */
-function showLocks(): void
-{
-    DB::connection()->setQueryGrammar(new class(DB::connection()) extends SQLiteGrammar
-    {
-        protected function compileLock(Builder $query, $value): string
-        {
-            return $value === true ? '/* for update */' : '';
-        }
-    });
 }
 
 /**
@@ -131,49 +102,6 @@ function leaveOut(string $table, string $column, bool $alsoByName = false): void
             return parent::compileColumns($query, $columns);
         }
     });
-}
-
-/**
- * The queries of the merge itself, in its transaction.
- *
- * @return list<string>
- */
-function queriesInside(ModelMerge $merge): array
-{
-    $inside = [];
-    DB::listen(function (QueryExecuted $query) use (&$inside) {
-        if ($query->connection->transactionLevel() > 0) {
-            $inside[] = $query->sql;
-        }
-    });
-
-    try {
-        $merge->apply();
-    } catch (MergeBlocked) {
-        // It read what it needed to see that.
-    }
-
-    return $inside;
-}
-
-/**
- * @param  class-string<Throwable>  $exception
- */
-function expectNothingWritten(ModelMerge $merge, string $exception, string ...$message): void
-{
-    $before = everyRow();
-    Event::listen(RecordsMerged::class, fn () => throw new LogicException('RecordsMerged fired'));
-
-    $thrown = null;
-
-    try {
-        $merge->apply();
-    } catch (Throwable $e) {
-        $thrown = $e;
-    }
-
-    expect($thrown)->toBeInstanceOf($exception)->and((string) $thrown?->getMessage())->toContain(...$message === [] ? [''] : $message)
-        ->and(everyRow())->toBe($before)->and(DB::transactionLevel())->toBe(0);
 }
 
 it('moves each kind of relation to the kept record', function (Closure $give, Closure $holder) {
@@ -1092,6 +1020,16 @@ describe('the transaction', function () {
         }],
         'marking' => [fn () => twoMembers(fn (Reconciliation $r) => $r->relation('referrals')->relation('friends')->relation('homeGames'), other: ['code' => 'x'])],
         'deleting' => [fn () => twoVendors([], [], fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('contacts')->relation('files'))],
+        'related rows to delete' => [function () {
+            [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('tags', shared: Shared::Delete)->relation('addresses', ['line_1'], Shared::Delete));
+            $tag = Tag::create(['name' => 'x']);
+            foreach ([$keep, $other] as $customer) {
+                $customer->tags()->attach($tag);
+                $customer->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
+            }
+
+            return [$keep, $other];
+        }],
     ]);
 
     it('rolls back with the transaction around it, and fires nothing', function () {

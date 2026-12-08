@@ -13,6 +13,7 @@ final readonly class MergeWork
      * @param  array<string, list<string>>  $moving
      * @param  array<string, list<array{key: string, reason: string}>>  $staying
      * @param  array<string, list<string>>  $deleting
+     * @param  list<array<string, list<string>>>  $deleteSteps  the same rows, in the order in which the foreign keys accept it
      */
     public function __construct(
         public Model $keep,
@@ -24,5 +25,6 @@ final readonly class MergeWork
         public array $moving,
         public array $staying,
         public array $deleting,
+        public array $deleteSteps,
     ) {}
 }

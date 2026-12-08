@@ -1,7 +1,11 @@
 <?php
 
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\ChangeSet;
@@ -11,8 +15,13 @@ use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\Shape;
 use IonDonos\Reconcile\Core\Snapshot;
+use IonDonos\Reconcile\Eloquent\Conflict;
+use IonDonos\Reconcile\Eloquent\MergePreview;
+use IonDonos\Reconcile\Eloquent\ModelMerge;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
+use IonDonos\Reconcile\Eloquent\RecordsMerged;
 use IonDonos\Reconcile\Eloquent\Retire;
+use IonDonos\Reconcile\Exceptions\MergeBlocked;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
@@ -263,6 +272,91 @@ function nameLinks(Reconciliation $r, array $names, bool $isPivot, bool $turned)
 function linkPath(string $relation, bool $isPivot, bool $hasStringKeys): string
 {
     return sprintf('%s[%s]', $relation, $isPivot ? ($hasStringKeys ? 'p-1' : '71') : 'x');
+}
+
+/**
+ * Each conflict as "kind table(columns) count".
+ *
+ * @return list<string>
+ */
+function conflictsIn(MergePreview $preview): array
+{
+    return array_map(fn (Conflict $conflict): string => sprintf(
+        '%s %s(%s) %d', $conflict->kind->value, $conflict->table, implode(',', $conflict->columns), $conflict->count,
+    ), $preview->conflicts);
+}
+
+/**
+ * Every row of every table, to see that a merge that stopped changed nothing.
+ *
+ * @return array<string, list<array<string, mixed>>>
+ */
+function everyRow(?string $connection = null): array
+{
+    $tables = array_column(Schema::connection($connection)->getTables(), 'name');
+
+    return array_combine($tables, array_map(
+        fn (string $table): array => array_map(fn (stdClass $row): array => (array) $row, DB::connection($connection)->select("select * from \"{$table}\"")),
+        $tables,
+    ));
+}
+
+/**
+ * Shows a lock in the queries. SQLite has none and leaves it out.
+ */
+function showLocks(): void
+{
+    DB::connection()->setQueryGrammar(new class(DB::connection()) extends SQLiteGrammar
+    {
+        protected function compileLock(Builder $query, $value): string
+        {
+            return $value === true ? '/* for update */' : '';
+        }
+    });
+}
+
+/**
+ * The queries of the merge itself, in its transaction.
+ *
+ * @return list<string>
+ */
+function queriesInside(ModelMerge $merge): array
+{
+    $inside = [];
+    DB::listen(function (QueryExecuted $query) use (&$inside) {
+        if ($query->connection->transactionLevel() > 0) {
+            $inside[] = $query->sql;
+        }
+    });
+
+    try {
+        $merge->apply();
+    } catch (MergeBlocked) {
+        // It read what it needed to see that.
+    }
+
+    return $inside;
+}
+
+/**
+ * @param  class-string<Throwable>  $exception
+ */
+function expectNothingWritten(ModelMerge $merge, string $exception, string ...$message): void
+{
+    $before = everyRow();
+    Event::listen(RecordsMerged::class, fn () => throw new LogicException('RecordsMerged fired'));
+
+    $thrown = null;
+
+    try {
+        $merge->apply();
+    } catch (Throwable $e) {
+        $thrown = $e;
+    }
+
+    Event::forget(RecordsMerged::class);
+    expect($thrown)->toBeInstanceOf($exception)->and((string) $thrown?->getMessage())->toContain(...$message === [] ? [''] : $message)
+        ->and(everyRow())->toBe($before)->and(DB::transactionLevel())->toBe(0);
 }
 
 dataset('rows and keys', [

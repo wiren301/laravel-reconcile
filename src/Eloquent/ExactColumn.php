@@ -11,7 +11,10 @@ use Illuminate\Database\Grammar;
  */
 final readonly class ExactColumn implements Expression
 {
-    public function __construct(private string $name) {}
+    /**
+     * @param  string|null  $alias  for a select
+     */
+    public function __construct(private string $name, private ?string $alias = null) {}
 
     /**
      * Whether an update by Laravel writes to the column itself. A query can be given the column as it is, but an update
@@ -34,6 +37,6 @@ final readonly class ExactColumn implements Expression
     public function getValue(Grammar $grammar): string
     {
         // With the whole name for a prefix the grammar quotes it as it is.
-        return $grammar->wrapTable('', $this->name);
+        return $grammar->wrapTable('', $this->name).($this->alias === null ? '' : ' as '.$grammar->wrapTable('', $this->alias));
     }
 }

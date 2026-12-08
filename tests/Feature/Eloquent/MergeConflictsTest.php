@@ -41,18 +41,6 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Video;
 use IonDonos\Reconcile\Tests\Fixtures\Priority;
 
 /**
- * Each conflict as "kind table(columns) count".
- *
- * @return list<string>
- */
-function conflictsIn(MergePreview $preview): array
-{
-    return array_map(fn (Conflict $conflict): string => sprintf(
-        '%s %s(%s) %d', $conflict->kind->value, $conflict->table, implode(',', $conflict->columns), $conflict->count,
-    ), $preview->conflicts);
-}
-
-/**
  * @return list<string>
  */
 function notesIn(MergePreview $preview): array

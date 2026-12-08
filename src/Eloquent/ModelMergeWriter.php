@@ -53,6 +53,7 @@ final readonly class ModelMergeWriter
         foreach ($settings->relations() as $relation) {
             $place = RelationLists::place($model, $relation->name);
             $this->schema->indexes($this->schema->connectionName($place['related']), $place['table']);
+            $this->schema->referencing($connection, $place['table']);
             // Rows are written over the connection of the records, which can be another name for the same one.
             $this->schema->columns($connection, $place['table']);
         }
@@ -159,17 +160,19 @@ final readonly class ModelMergeWriter
             $writers[$name] = $writer;
         }
 
-        foreach ($writers as $name => $writer) {
-            $keys = $work->deleting[$name];
+        foreach ($work->deleteSteps as $step) {
+            foreach (array_intersect_key($writers, $step) as $name => $writer) {
+                $keys = $step[$name];
 
-            foreach ($deleted as $earlier => $gone) {
-                if ($this->overlaps->isSameRow($writers[$earlier]->place, $writer->place, $work->other)) {
-                    $keys = array_values(array_diff($keys, $gone));
+                foreach ($deleted as $earlier => $gone) {
+                    if ($this->overlaps->isSameRow($writers[$earlier]->place, $writer->place, $work->other)) {
+                        $keys = array_values(array_diff($keys, $gone));
+                    }
                 }
-            }
 
-            $writer->delete($keys);
-            $deleted[$name] = $keys;
+                $writer->delete($keys);
+                $deleted[$name] = [...$deleted[$name] ?? [], ...$keys];
+            }
         }
 
         foreach ($writers as $name => $writer) {
