@@ -189,6 +189,7 @@ final readonly class ModelMerge
         $linkInspector = $container->make(LinkInspector::class, $locking);
         $links = $linkInspector->inspect($this->keep, $this->other, $this->settings, $stayingRows, $deletingRows, $taken);
         $selfLinks = $container->make(SelfLinkInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken);
+        $trashed = $container->make(TrashedRowInspector::class)->inspect($this->keep, $this->other, $this->rows);
         $overlaps = $container->make(OverlapInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
         $uniques = $container->make(UniqueInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
@@ -201,7 +202,7 @@ final readonly class ModelMerge
             $moving,
             $staying,
             $paired,
-            [...$links['conflicts'], ...$deletes, ...$selfLinks, ...$overlaps, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, $cleared)],
+            [...$links['conflicts'], ...$deletes, ...$trashed, ...$selfLinks, ...$overlaps, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, $cleared)],
             $links['notes'],
             $uniques['moves'],
         );

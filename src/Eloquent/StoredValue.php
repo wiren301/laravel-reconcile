@@ -24,9 +24,9 @@ final class StoredValue
      */
     public static function isTrashed(Model $record): bool
     {
-        $column = method_exists($record, 'getDeletedAtColumn') ? $record->getDeletedAtColumn() : null;
+        $column = ModelDescriber::deletedAtColumn($record);
 
-        if (is_string($column)) {
+        if ($column !== null) {
             self::of($record, $column);
         }
 

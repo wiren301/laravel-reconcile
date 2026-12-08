@@ -8,8 +8,9 @@ final readonly class ItemKey implements Stringable
 {
     /**
      * @param  list<string|int>  $values
+     * @param  string|null  $group  the group of the item, see Snapshot
      */
-    public function __construct(public array $values) {}
+    public function __construct(public array $values, public ?string $group = null) {}
 
     public function __toString(): string
     {
@@ -22,7 +23,17 @@ final readonly class ItemKey implements Stringable
 
     public function id(): string
     {
+        $key = $this->group === null ? $this->values : [$this->group, $this->values];
+
         // JSON refuses a string that isn't valid UTF-8, such as a binary key.
-        return json_encode($this->values) ?: serialize($this->values);
+        return json_encode($key) ?: serialize($key);
+    }
+
+    /**
+     * The key as people read it. The values alone can be the same in two groups.
+     */
+    public function label(): string
+    {
+        return $this->group === null ? (string) $this : sprintf('%s (%s)', $this, $this->group);
     }
 }

@@ -136,7 +136,7 @@ final class Diff
             $key = $this->sameness->itemKey($item, $snapshot, $class, Change::render($path));
 
             if (isset($indexed[$key->id()])) {
-                throw DuplicateKey::in($class, Change::render($path), (string) $key);
+                throw DuplicateKey::in($class, Change::render($path), $key->label());
             }
 
             $indexed[$key->id()] = [$key, $snapshot];

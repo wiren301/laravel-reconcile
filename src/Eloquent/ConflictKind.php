@@ -11,6 +11,7 @@ enum ConflictKind: string
     case UniqueValueCannotClear = 'unique_value_cannot_clear';
     case UniqueValueReferenced = 'unique_value_referenced';
     case RelationsDisagree = 'relations_disagree';
+    case KeptRowTrashed = 'kept_row_trashed';
     case DeleteCascades = 'delete_cascades';
     case DeleteBlocked = 'delete_blocked';
     case DeleteNullifies = 'delete_nullifies';

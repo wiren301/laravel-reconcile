@@ -78,7 +78,7 @@ final readonly class UniqueInspector
                 $clashing = array_intersect_key($rows[$relation], array_flip($alike));
 
                 if ($clashing !== []) {
-                    $conflicts[] = $this->clash($place, $relation, $index, $clashing, $keep);
+                    $conflicts[] = $this->clash($place, $relation, $index, $clashing, $keep, $settings->relations()[$relation]->pairOn);
                 }
             }
         }
@@ -153,17 +153,25 @@ final readonly class UniqueInspector
      * @param  Place  $place
      * @param  array{name: string, columns: list<string>, type: string, unique: bool, primary: bool}  $index
      * @param  non-empty-array<RelatedRow>  $rows
+     * @param  list<string>|null  $pairOn
      */
-    private function clash(array $place, string $relation, array $index, array $rows, Model $keep): Conflict
+    private function clash(array $place, string $relation, array $index, array $rows, Model $keep, ?array $pairOn): Conflict
     {
         $names = array_map(fn (RelatedRow $row): string => $row->name(), array_slice($rows, 0, self::NAMED_ROWS));
         $rest = array_values(array_diff($index['columns'], [$place['column'], $place['type']]));
+        $advice = match (true) {
+            $rest === [] || $place['isPivot'] => '',
+            $pairOn === null || array_diff($pairOn, $rest) !== [] => sprintf(', or pair the relation on %s', implode(', ', $rest)),
+            // They already pair on those columns, so that is no way out.
+            ModelDescriber::deletedAtColumn($place['related']) !== null => ', or remove one of the two rows first: a live and a soft-deleted row never pair',
+            default => ', or remove one of the two rows first',
+        };
 
         return new Conflict(ConflictKind::UniqueClash, $place['table'], $index['columns'], count($rows), sprintf(
             '%s %s already has a row in %s that is the same in the unique index %s on %s, for %d of the rows that %s would move: %s%s. Leave them behind%s.',
             $keep::class, ModelDescriber::keyOf($keep), $place['table'], $index['name'], implode(', ', $index['columns']), count($rows), $relation,
             implode(', ', $names), count($rows) > self::NAMED_ROWS ? ' and more' : '',
-            $rest === [] || $place['isPivot'] ? '' : sprintf(', or pair the relation on %s', implode(', ', $rest)),
+            $advice,
         ));
     }
 

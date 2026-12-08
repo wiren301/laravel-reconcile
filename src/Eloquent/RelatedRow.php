@@ -51,7 +51,7 @@ final readonly class RelatedRow
                 $related[] = new self(
                     $relation,
                     Change::render($isList ? [$relation, $key] : [$relation]),
-                    (string) $key,
+                    $key->label(),
                     $snapshot,
                     // Two has-ones pair whatever their keys are.
                     $single instanceof Snapshot ? $single : $kept[$relation][$key->id()] ?? null,

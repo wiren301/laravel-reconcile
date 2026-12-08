@@ -77,7 +77,7 @@ final class Sameness
             $values[] = $value;
         }
 
-        return new ItemKey($values);
+        return new ItemKey($values, $snapshot->group);
     }
 
     public function isEmpty(Field $field, mixed $value): bool

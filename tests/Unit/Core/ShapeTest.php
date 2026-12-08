@@ -1,5 +1,6 @@
 <?php
 
+use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\ItemKey;
@@ -33,4 +34,11 @@ it('shows a key with one value as it is', function () {
 
 it('tells keys apart that are not valid text', function () {
     expect((new ItemKey(["\xff"]))->id())->not->toBe((new ItemKey(["\xfe"]))->id());
+});
+
+it('tells the same key in two groups apart, in its id, its path and its label', function () {
+    [$plain, $grouped] = [new ItemKey(['x', 1]), new ItemKey(['x', 1], 'trashed')];
+    expect($grouped->id())->not->toBe($plain->id())->and([$plain->label(), $grouped->label()])->toBe(['x,1', 'x,1 (trashed)'])
+        ->and([Change::render(['rows', $plain, 'name']), Change::render(['rows', $grouped, 'name'])])->toBe(['rows[x,1].name', 'rows:trashed[x,1].name'])
+        ->and((new ItemKey(["\xff"], 'trashed'))->id())->not->toBe((new ItemKey(["\xff"]))->id());
 });

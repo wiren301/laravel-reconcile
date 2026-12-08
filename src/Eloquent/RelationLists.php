@@ -30,6 +30,8 @@ final readonly class RelationLists
 {
     private const BATCH = 500;
 
+    private const TRASHED = 'trashed';
+
     /**
      * Pairs by the same rules as the diff; any other pairing would leave a pair with fields that were never loaded.
      */
@@ -228,7 +230,8 @@ final readonly class RelationLists
         $item = $this->item($parent, $field);
         $row = $pivot ? $relation->newPivot() : $relation->getRelated();
         $identity = $pivot ? $relation->getRelatedPivotKeyName() : $row->getKeyName();
-        $query = $this->linked($relation, $key)->select(array_values(array_unique([$identity, ...$columns])));
+        $trashedBy = $pivot ? null : ModelDescriber::deletedAtColumn($row);
+        $query = $this->linked($relation, $key)->select(array_values(array_unique(array_filter([$identity, $trashedBy, ...$columns], is_string(...)))));
 
         if ($identities !== null) {
             $query->whereIn($identity, $identities);
@@ -245,8 +248,10 @@ final readonly class RelationLists
         $rows = [];
 
         foreach ($row->newQueryWithoutScopes()->hydrate($query->get()->all()) as $model) {
+            // Only in a list that pairs on columns: those can be the same in a live and a soft-deleted row, a primary key can't.
+            $group = ! $pivot && ! in_array($item->key, [[], [$identity]], true) && StoredValue::isTrashed($model) ? self::TRASHED : null;
             // A pivot row without its foreign key would match other parents' rows if someone saved or deleted it.
-            $snapshot = new Snapshot($item, CastTypes::read($model, $columns), $pivot ? null : $model);
+            $snapshot = new Snapshot($item, CastTypes::read($model, $columns), $pivot ? null : $model, $group);
 
             $rows[] = [
                 'key' => $this->sameness->itemKey($item, $snapshot, $parent::class, $field->name)->id(),

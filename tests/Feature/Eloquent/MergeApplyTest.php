@@ -493,7 +493,7 @@ describe('paired rows', function () {
     it('soft-deletes one when its model does, and leaves one that already is as it was', function () {
         $this->travelTo('2026-02-02 10:00:00');
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', pairOn: ['status'], shared: Shared::Delete));
-        $keep->orders()->createMany([['status' => 'open'], ['status' => 'paid']]);
+        $keep->orders()->createMany([['status' => 'open'], ['status' => 'paid', 'deleted_at' => '2026-01-01 00:00:00']]);
         [$open, $paid] = $other->orders()->createMany([['status' => 'open', 'archived' => true], ['status' => 'paid', 'deleted_at' => '2026-01-01 00:00:00']])->all();
         $deleted = [];
         Order::deleted(function (Order $order) use (&$deleted) {
@@ -837,8 +837,9 @@ describe('related rows that change between the check and the move', function () 
 
     it('counts a paired row that is only soft-deleted as expected', function () {
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', ['status'], Shared::Delete));
-        $keep->orders()->createMany([['status' => 'open'], ['status' => 'paid']]);
-        $other->orders()->createMany([['status' => 'open'], ['status' => 'paid', 'deleted_at' => '2026-01-01 00:00:00']]);
+        foreach ([$keep, $other] as $customer) {
+            $customer->orders()->createMany([['status' => 'open'], ['status' => 'paid', 'deleted_at' => '2026-01-01 00:00:00']]);
+        }
         Reconcile::merge($keep, $other)->apply();
         expect(Order::withTrashed()->where('customer_id', $other->id)->count())->toBe(2)->and($other->fresh()->trashed())->toBeTrue();
     });
@@ -1286,11 +1287,11 @@ describe('a column that a query has to name', function () {
 
     it('leaves a paired row alone that was soft-deleted before', function (Closure $hide) {
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', ['status'], Shared::Delete));
-        $keep->orders()->create(['status' => 'open']);
+        $keep->orders()->create(['status' => 'open', 'deleted_at' => '2026-01-01 00:00:00']);
         $row = $other->orders()->create(['status' => 'open', 'deleted_at' => '2026-01-01 00:00:00']);
         $hide();
-        Reconcile::merge($keep, $other)->apply();
-        expect(DB::table('orders')->where('id', $row->id)->value('deleted_at'))->toBe('2026-01-01 00:00:00');
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect($result->deleted['orders'])->toBe([(string) $row->id])->and(DB::table('orders')->where('id', $row->id)->value('deleted_at'))->toBe('2026-01-01 00:00:00');
     })->with([
         'left out of select *' => [fn () => leaveOut('orders', 'deleted_at')],
         'taken off by an event' => [fn () => Order::retrieved(fn (Order $order) => $order->offsetUnset('deleted_at'))],

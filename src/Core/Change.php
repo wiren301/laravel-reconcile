@@ -28,7 +28,12 @@ final readonly class Change
         $path = '';
 
         foreach ($segments as $segment) {
-            $path .= $segment instanceof ItemKey ? '['.$segment.']' : ($path === '' ? '' : '.').$segment;
+            $path .= match (true) {
+                ! $segment instanceof ItemKey => ($path === '' ? '' : '.').$segment,
+                // In front of the bracket, because inside it any text can be a value.
+                $segment->group !== null => ':'.$segment->group.'['.$segment.']',
+                default => '['.$segment.']',
+            };
         }
 
         return $path;

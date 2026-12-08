@@ -6,11 +6,13 @@ final readonly class Snapshot
 {
     /**
      * @param  array<string, mixed>  $values
+     * @param  string|null  $group  items of a list only pair within the same group, whatever their keys are
      */
     public function __construct(
         public Shape $shape,
         public array $values,
         public ?object $source = null,
+        public ?string $group = null,
     ) {}
 
     public function value(string $field): mixed

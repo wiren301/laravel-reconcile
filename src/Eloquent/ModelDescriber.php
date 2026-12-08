@@ -139,6 +139,16 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         return is_int($key) || is_string($key) ? $key : null;
     }
 
+    /**
+     * The column that tells a soft-deleted record from a live one, or null when the model has no soft deletes.
+     */
+    public static function deletedAtColumn(Model $model): ?string
+    {
+        $column = method_exists($model, 'getDeletedAtColumn') ? $model->getDeletedAtColumn() : null;
+
+        return is_string($column) ? $column : null;
+    }
+
     private function describe(Model $model): Shape
     {
         $fields = $this->columnFields($model);
@@ -218,11 +228,7 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             $left = [...$left, $model->getCreatedAtColumn(), $model->getUpdatedAtColumn()];
         }
 
-        if (method_exists($model, 'getDeletedAtColumn')) {
-            $left[] = $model->getDeletedAtColumn();
-        }
-
-        $left = [...$left, ...array_diff($model->getHidden(), $settings->included()), ...$this->computed($this->schema->connectionName($model), $model->getTable())];
+        $left = [...$left, self::deletedAtColumn($model), ...array_diff($model->getHidden(), $settings->included()), ...$this->computed($this->schema->connectionName($model), $model->getTable())];
         $fields = [];
 
         foreach ($this->schema->columns($this->schema->connectionName($model), $model->getTable()) as $column) {
@@ -271,6 +277,8 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         }
 
         $related = $relation->getRelated();
+        $deletedAt = self::deletedAtColumn($related);
+        $deletedAt === null ? null : $this->columnOf($model, $name, $related, $this->schema->connectionName($related), $deletedAt);
         $link = [$relation->getForeignKeyName(), ...$relation instanceof MorphOneOrMany ? [$relation->getMorphType()] : []];
         $fields = array_values(array_filter($this->columnFields($related), fn (Field $field): bool => ! in_array($field->name, $link, true)));
 
@@ -296,14 +304,22 @@ final class ModelDescriber implements Describer, SnapshotsPairs
      */
     private function namedFields(Model $model, string $relation, Model $row, string $connection, array $names): array
     {
-        $columns = array_column($this->schema->columns($connection, $row->getTable()), null, 'name');
         $rules = $row instanceof Pivot ? null : $this->settings($row);
 
         return array_map(fn (string $name): Field => $this->columnField(
             $row,
-            $columns[$name] ?? throw CannotDescribe::field($model::class, $relation, sprintf('%s has no column %s', $row->getTable(), $name)),
+            $this->columnOf($model, $relation, $row, $connection, $name),
             $rules?->rulesFor($name) ?? [],
         ), $names);
+    }
+
+    /**
+     * @return array{name: string, type: string, type_name: string, nullable: bool}
+     */
+    private function columnOf(Model $model, string $relation, Model $row, string $connection, string $name): array
+    {
+        return array_column($this->schema->columns($connection, $row->getTable()), null, 'name')[$name]
+            ?? throw CannotDescribe::field($model::class, $relation, sprintf('%s has no column %s', $row->getTable(), $name));
     }
 
     /**
