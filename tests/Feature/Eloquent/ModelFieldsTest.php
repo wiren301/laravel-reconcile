@@ -1,12 +1,14 @@
 <?php
 
 use Illuminate\Database\Eloquent\Casts\AsCollection;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Eloquent\ModelDescriber;
+use IonDonos\Reconcile\Eloquent\Reconcilable;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
@@ -16,9 +18,27 @@ use IonDonos\Reconcile\Rules\IgnoreCase;
 use IonDonos\Reconcile\Tests\Fixtures\Models\AccountEntry;
 use IonDonos\Reconcile\Tests\Fixtures\Models\CountedOrder;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
+use IonDonos\Reconcile\Tests\Fixtures\Models\FilteredCustomer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Order;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
+
+trait HasSettings
+{
+    use Reconcilable;
+
+    public function reconcile(Reconciliation $r): Reconciliation
+    {
+        return $r->ignore('name');
+    }
+}
+
+class SharedSettings extends Model
+{
+    use HasSettings;
+
+    protected $table = 'tags';
+}
 
 it('takes a model\'s fields from its columns, leaving out keys, timestamps and hidden ones', function () {
     expect(fieldNames(Customer::class))->toBe(['name', 'nickname', 'email', 'phone', 'vip', 'status', 'born_on', 'settings', 'private_note', 'merged_into_id']);
@@ -28,6 +48,47 @@ it('leaves out the mark column and ignored ones, and brings back an included hid
     Customer::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, 'merged_into_id')->ignore('phone')->include('secret');
     expect(fieldNames(Customer::class))->toBe(['name', 'nickname', 'email', 'vip', 'status', 'born_on', 'settings', 'secret', 'private_note']);
 });
+
+it('leaves a method called reconcile alone on a model without the trait', function (Closure $make) {
+    $payment = $make();
+    $payment->forceFill(['name' => 'x'])->save();
+    // Also as the model of a related row.
+    Customer::resolveRelationUsing('payments', fn (Customer $customer) => $customer->hasMany($payment::class, 'id'));
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('payments');
+    expect(Reconcile::diff($payment, $payment->fresh())->isEmpty())->toBeTrue()
+        ->and(paths(Reconcile::diff(...array_map(fn (string $name) => Customer::create(['name' => $name]), ['a', 'a']))))->toBe(['payments[1]'])
+        ->and(DB::table('tags')->pluck('name')->all())->toBe(['x']);
+})->with([
+    'that writes' => [fn () => new class extends Tag
+    {
+        protected $table = 'tags';
+
+        public function reconcile(): void
+        {
+            $this->forceFill(['name' => 'reconciled'])->save();
+        }
+    }],
+    'that wants something else' => [fn () => new class extends Tag
+    {
+        protected $table = 'tags';
+
+        public function reconcile(Customer $customer, int $amount): int
+        {
+            return $amount;
+        }
+    }],
+    'that is private' => [fn () => new class extends Tag
+    {
+        protected $table = 'tags';
+
+        private function reconcile(): void {}
+    }],
+]);
+
+it('takes the settings of a model that has the trait from its parent or from another trait', function (string $class) {
+    Customer::$configure = fn (Reconciliation $r) => $r->ignore('name');
+    expect(app(ModelDescriber::class)->settings($class)->ignored())->toBe(['name']);
+})->with(['a parent class' => [FilteredCustomer::class], 'another trait' => [SharedSettings::class]]);
 
 it('leaves out a column the database computes, stored or not, whatever the settings say', function () {
     Schema::drop('tags');

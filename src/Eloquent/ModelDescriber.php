@@ -50,7 +50,8 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         $instance = new $class;
         $reconciliation = new Reconciliation($class);
 
-        if (method_exists($instance, 'reconcile')) {
+        // Another package or the app itself can have a method by that name, which can do anything.
+        if (in_array(Reconcilable::class, class_uses_recursive($class), true) && method_exists($instance, 'reconcile')) {
             $configured = $instance->reconcile($reconciliation);
             $reconciliation = $configured instanceof Reconciliation ? $configured : $reconciliation;
         }
