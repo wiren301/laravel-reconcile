@@ -54,3 +54,30 @@ it('refuses a class it cannot describe, naming class and property', function (st
     [FloatKeyData::class, 'id'], [ExtraPropertyData::class, 'extra'], [NoConstructorData::class, 'name'],
     [AbstractData::class, 'abstract'], [ContractData::class, 'no describer'], [Suit::class, 'enum'],
 ]);
+
+it('refuses a class with nothing to describe, and says what a class needs', function (object $object) {
+    expect(fn () => (new ClassDescriber)->shape($object::class))->toThrow(function (CannotDescribe $e) use ($object) {
+        expect($e->getMessage())->toContain($object::class, 'public promoted constructor property', 'describer');
+    });
+})->with([
+    'stdClass' => [(object) ['name' => 'a']],
+    'a closure' => [fn (): Closure => fn () => null],
+    'no state at all' => [new class {}],
+    'only private state' => [new class('a')
+    {
+        private string $name;
+
+        public function __construct(string ...$names)
+        {
+            $this->name = $names[0];
+        }
+    }],
+    'only private promoted properties' => [new class('a')
+    {
+        public function __construct(private string $name) {}
+    }],
+    'only static properties' => [new class
+    {
+        public static string $name = 'a';
+    }],
+]);

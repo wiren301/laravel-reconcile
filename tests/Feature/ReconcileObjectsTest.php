@@ -69,3 +69,7 @@ it('refuses different classes and unknown classes', function () {
     expect(fn () => Reconcile::diff(customerData(), new AddressData('a', null)))->toThrow(ClassMismatch::class);
     expect(fn () => Reconcile::shape(Model::class))->toThrow(CannotDescribe::class);
 });
+
+it('stops on two objects it cannot see into, instead of calling them the same', function (Closure $run) {
+    expect(fn () => $run((object) ['name' => 'a'], (object) ['name' => 'b']))->toThrow(CannotDescribe::class, 'stdClass');
+})->with(['diff' => [fn (object $a, object $b) => Reconcile::diff($a, $b)], 'merge' => [fn (object $a, object $b) => Reconcile::merge($a, $b)]]);
