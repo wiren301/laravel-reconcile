@@ -235,7 +235,7 @@ final class ClassDescriber implements Describer, Rebuilds
             return new Field($name, FieldType::Json, $nullable, $rules);
         }
 
-        $itemClass = $this->itemClass($item);
+        $itemClass = $this->itemClass($class, $name, $item);
 
         if ($itemClass !== null) {
             if ($nullable) {
@@ -269,9 +269,10 @@ final class ClassDescriber implements Describer, Rebuilds
     }
 
     /**
+     * @param  ReflectionClass<object>  $parent
      * @return class-string|null
      */
-    private function itemClass(Type $item): ?string
+    private function itemClass(ReflectionClass $parent, string $property, Type $item): ?string
     {
         if (! $item instanceof Object_ || $item->getFqsen() === null) {
             return null;
@@ -279,7 +280,14 @@ final class ClassDescriber implements Describer, Rebuilds
 
         $class = ltrim((string) $item->getFqsen(), '\\');
 
-        return class_exists($class) && ! enum_exists($class) ? $class : null;
+        if (class_exists($class)) {
+            return enum_exists($class) ? null : $class;
+        }
+
+        $constructor = $parent->getConstructor();
+        $isKnown = interface_exists($class) || trait_exists($class) || ($constructor !== null && $this->docTypes->isOtherType($class, $constructor));
+
+        return $isKnown ? null : throw CannotDescribe::field($parent->getName(), $property, sprintf('its doc comment names %s, which is no class. Check the spelling and the use statement', $class));
     }
 
     /**

@@ -18,6 +18,9 @@ use ReflectionProperty;
 
 final class DocTypes
 {
+    /** Words that PHPStan knows as a type and that are read here as the name of a class. */
+    private const TYPE_WORDS = ['number', 'empty', 'noreturn', '__stringandstringable'];
+
     /**
      * The documented type of a promoted parameter: `@var` on it, else `@param` on the constructor.
      */
@@ -74,5 +77,27 @@ final class DocTypes
         }
 
         return null;
+    }
+
+    /**
+     * Whether a name in the doc comment of a promoted property stands for something else than a class: a template or an
+     * alias that is declared there, or a word of PHPStan's.
+     */
+    public function isOtherType(string $name, ReflectionMethod $constructor): bool
+    {
+        $class = $constructor->getDeclaringClass();
+        $namespace = $class->inNamespace() ? $class->getNamespaceName().'\\' : '';
+
+        // Such a name has no namespace, so it was read as a class next to this one.
+        if (! str_starts_with($name, $namespace)) {
+            return false;
+        }
+
+        $docs = $class->getDocComment()."\n".$constructor->getDocComment();
+        preg_match_all('/@(?:(?:phpstan-|psalm-)?template(?:-covariant|-contravariant)?|(?:phpstan|psalm)-type)\s+([\w\x80-\xff]+)/', $docs, $declared);
+        preg_match_all('/@(?:phpstan|psalm)-import-type\s+([\w\x80-\xff]+)(?:\s+from\s+\S+\s+as\s+([\w\x80-\xff]+))?/', $docs, $imported, PREG_SET_ORDER);
+        $names = [...self::TYPE_WORDS, ...$declared[1], ...array_map(fn (array $type): string => $type[2] ?? $type[1], $imported)];
+
+        return in_array(substr($name, strlen($namespace)), $names, true);
     }
 }

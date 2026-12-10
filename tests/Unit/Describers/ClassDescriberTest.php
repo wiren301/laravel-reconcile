@@ -1,14 +1,19 @@
 <?php
 
+use App\number;
+use Illuminate\Support\Collection;
+use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Describers\ClassDescriber;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Rules\IgnoreCase;
+use IonDonos\Reconcile\Tests\Fixtures\Classes;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AbstractData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AliasedListData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\BareArrayData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CollectionData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\ContractData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\DocumentedTypesData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\ExtraPropertyData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\FloatKeyData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\KeylessListData;
@@ -81,3 +86,70 @@ it('refuses a class with nothing to describe, and says what a class needs', func
         public static string $name = 'a';
     }],
 ]);
+
+describe('a name in the doc comment of a list', function () {
+    it('has to be a class that exists', function (object $object, string $name) {
+        expect(fn () => (new ClassDescriber)->shape($object::class))->toThrow(function (CannotDescribe $e) use ($object, $name) {
+            expect($e->getMessage())->toContain($object::class, 'cannot describe items', " {$name},", 'use statement');
+        });
+    })->with([
+        'misspelled' => [new class([])
+        {
+            public function __construct(/** @var list<OrderDate> */ public array $items) {}
+        }, 'OrderDate'],
+        'not imported' => [new class([])
+        {
+            public function __construct(/** @var list<Profile> */ public array $items) {}
+        }, 'Profile'],
+        'with its namespace, in @param' => [new class([])
+        {
+            /** @param  list<App\Models\Missing>  $items */
+            public function __construct(public array $items) {}
+        }, 'App\Models\Missing'],
+        'relative to an imported namespace' => [new class([])
+        {
+            public function __construct(/** @var array<int, Classes\Missing> */ public array $items) {}
+        }, 'IonDonos\Reconcile\Tests\Fixtures\Classes\Missing'],
+        'in a Collection' => [new class(new Collection)
+        {
+            public function __construct(/** @var Collection<int, Missing> */ public Collection $items) {}
+        }, 'Missing'],
+        'in a list that can be null' => [new class(null)
+        {
+            public function __construct(/** @var list<Missing>|null */ public ?array $items) {}
+        }, 'Missing'],
+        'in another namespace, called like a type' => [new class([])
+        {
+            public function __construct(/** @var list<number> */ public array $items) {}
+        }, 'App\number'],
+        'called like a template of something else' => [new class([])
+        {
+            public function __construct(/** @var list<TItem> */ public array $items) {}
+
+            /**
+             * @template TItem
+             *
+             * @param  TItem  $item
+             * @return TItem
+             */
+            public function same(mixed $item): mixed
+            {
+                return $item;
+            }
+        }, 'TItem'],
+    ]);
+
+    it('can be a type that PHP has no class for', function (string $property) {
+        expect((new ClassDescriber)->shape(DocumentedTypesData::class)->field($property)->type)->toBe(FieldType::Json);
+    })->with(fn (): array => array_values(array_diff(array_map(
+        fn (ReflectionProperty $property): string => $property->getName(),
+        (new ReflectionClass(DocumentedTypesData::class))->getProperties(),
+    ), ['texts', 'filled', 'classes', 'numbers', 'range'])));
+
+    it('can be a narrower text or number', function (string $property, FieldType $type) {
+        expect((new ClassDescriber)->shape(DocumentedTypesData::class)->field($property)->itemType)->toBe($type);
+    })->with([
+        ['texts', FieldType::Text], ['filled', FieldType::Text], ['classes', FieldType::Text],
+        ['numbers', FieldType::Integer], ['range', FieldType::Integer],
+    ]);
+});
