@@ -180,6 +180,13 @@ it('supports a model by instance or class name only', function () {
         ->and(app(ModelDescriber::class)->supports(stdClass::class))->toBeFalse();
 });
 
+it('refuses a column for a way to retire that writes none', function (Retire $how, string $column) {
+    Customer::$configure = fn (Reconciliation $r) => $r->retire($how, $column);
+    expect(fn () => Reconcile::shape(Customer::class))->toThrow(function (CannotMerge $e) use ($how) {
+        expect($e->getMessage())->toContain(Customer::class, "retire(Retire::{$how->name}", 'only Retire::Mark');
+    });
+})->with(['soft delete' => [Retire::SoftDelete], 'delete' => [Retire::Delete]])->with(['a column' => ['merged_into_id'], 'an empty name' => ['']]);
+
 it('refuses retiring by mark without a mark column', function (?string $column) {
     Customer::$configure = fn (Reconciliation $r) => $r->retire(Retire::Mark, $column);
     expect(fn () => Reconcile::shape(Customer::class))->toThrow(CannotMerge::class, Customer::class);

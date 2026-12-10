@@ -88,10 +88,17 @@ final class Reconciliation
         return $this;
     }
 
+    /**
+     * @param  string|null  $markColumn  only for Retire::Mark, which writes the key of the kept record in it
+     */
     public function retire(Retire $how, ?string $markColumn = null): self
     {
         if ($how === Retire::Mark && ($markColumn === null || $markColumn === '')) {
             throw CannotMerge::markColumnMissing($this->class);
+        }
+
+        if ($how !== Retire::Mark && $markColumn !== null) {
+            throw CannotMerge::markColumnUnused($this->class, $how->name);
         }
 
         $this->retirement = $how;

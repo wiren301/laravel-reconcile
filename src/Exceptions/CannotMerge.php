@@ -9,6 +9,11 @@ final class CannotMerge extends ReconcileException
         return new self(sprintf('%s: retire(Retire::Mark) needs a mark column.', $class));
     }
 
+    public static function markColumnUnused(string $class, string $how): self
+    {
+        return new self(sprintf('%s: retire(Retire::%s) takes no column, only Retire::Mark writes one.', $class, $how));
+    }
+
     public static function differentClasses(string $keepClass, int|string|null $keepKey, string $otherClass, int|string|null $otherKey): self
     {
         return self::because($keepClass, $keepKey, $otherClass, $otherKey, 'they are of different classes');

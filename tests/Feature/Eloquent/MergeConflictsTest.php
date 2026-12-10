@@ -368,7 +368,7 @@ describe('what a delete would do', function () {
     });
 
     it('stops on records merged into the other one earlier, whose mark still points at it', function () {
-        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete, 'merged_into_id'));
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->ignoreLink('members', 'merged_into_id'));
         Member::create(['name' => 'c', 'merged_into_id' => $other->id]);
         expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['delete_blocked members(merged_into_id) 1']);
     });
