@@ -7,6 +7,8 @@ use Illuminate\Database\Query\Builder;
 /**
  * MySQL answers a plain read in a transaction from a snapshot, which can be older than the lock on the records. Only a
  * locking read gives what is stored now.
+ *
+ * @internal
  */
 final class LockingRead
 {

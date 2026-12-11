@@ -17,6 +17,8 @@ final readonly class MergeResult
      * @param  array<string, list<string>>  $moved
      * @param  array<string, list<array{key: string, reason: string}>>  $leftBehind  the reason is "paired" or "picked"
      * @param  array<string, list<string>>  $deleted  paired rows of the retired record
+     *
+     * @internal
      */
     public function __construct(
         public string $class,

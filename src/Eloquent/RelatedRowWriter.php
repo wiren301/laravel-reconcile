@@ -21,6 +21,8 @@ use IonDonos\Reconcile\Exceptions\StaleMerge;
  *
  * @phpstan-import-type Link from RelationLists
  * @phpstan-import-type Place from RelationLists
+ *
+ * @internal
  */
 final readonly class RelatedRowWriter
 {

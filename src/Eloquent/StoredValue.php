@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Core\FloatText;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 
+/** @internal */
 final class StoredValue
 {
     /**

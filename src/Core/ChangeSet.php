@@ -16,6 +16,8 @@ final class ChangeSet implements Countable, IteratorAggregate
 {
     /**
      * @param  list<Change>  $changes
+     *
+     * @internal
      */
     public function __construct(private readonly array $changes) {}
 

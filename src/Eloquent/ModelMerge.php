@@ -46,6 +46,7 @@ final readonly class ModelMerge
         }
     }
 
+    /** @internal */
     public static function plan(Model $keep, Model $other, ModelDescriber $describer, Sameness $sameness, PickPolicy $policy): self
     {
         $keepKey = ModelDescriber::keyOf($keep);

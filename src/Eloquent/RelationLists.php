@@ -25,6 +25,8 @@ use IonDonos\Reconcile\Exceptions\CannotDescribe;
  * @phpstan-type Link HasMany<Model, Model>|HasOne<Model, Model>|MorphMany<Model, Model>|MorphOne<Model, Model>|BelongsToMany<Model, Model>
  * @phpstan-type Row array{key: string, identity: mixed, snapshot: Snapshot}
  * @phpstan-type Place array{table: string, column: string, type: string|null, morphClass: string, rowKey: string, isPivot: bool, related: Model, relatedKey: string}
+ *
+ * @internal
  */
 final readonly class RelationLists
 {

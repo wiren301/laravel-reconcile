@@ -27,6 +27,8 @@ final readonly class Snapshot
      * out would look like a list without changes.
      *
      * @return list<self>
+     *
+     * @internal
      */
     public static function listOf(mixed $items, string $class, string $path): array
     {

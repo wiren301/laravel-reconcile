@@ -31,6 +31,8 @@ final class Reconciliation
 
     /**
      * @param  class-string  $class
+     *
+     * @internal
      */
     public function __construct(private readonly string $class) {}
 
@@ -109,6 +111,8 @@ final class Reconciliation
 
     /**
      * @return list<string>
+     *
+     * @internal
      */
     public function ignored(): array
     {
@@ -117,6 +121,8 @@ final class Reconciliation
 
     /**
      * @return list<string>
+     *
+     * @internal
      */
     public function included(): array
     {
@@ -125,6 +131,8 @@ final class Reconciliation
 
     /**
      * @return list<Rule>
+     *
+     * @internal
      */
     public function rulesFor(string $column): array
     {
@@ -133,6 +141,8 @@ final class Reconciliation
 
     /**
      * @return array<string, RelationSettings>
+     *
+     * @internal
      */
     public function relations(): array
     {
@@ -141,6 +151,8 @@ final class Reconciliation
 
     /**
      * @return list<array{table: string, column: string}>
+     *
+     * @internal
      */
     public function ignoredLinks(): array
     {
@@ -149,17 +161,21 @@ final class Reconciliation
 
     /**
      * @return list<string>
+     *
+     * @internal
      */
     public function ignoredUniques(): array
     {
         return $this->ignoredUniques;
     }
 
+    /** @internal */
     public function retirement(): ?Retire
     {
         return $this->retirement;
     }
 
+    /** @internal */
     public function markColumn(): ?string
     {
         return $this->markColumn;

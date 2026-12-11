@@ -10,6 +10,8 @@ use IonDonos\Reconcile\Exceptions\CannotMerge;
 
 /**
  * What ModelMerge::toArray() gave, checked on its way back in. The picks are checked against the plan.
+ *
+ * @internal
  */
 final readonly class MergeData
 {

@@ -20,6 +20,7 @@ use IonDonos\Reconcile\Exceptions\ClassMismatch;
 
 final readonly class Reconciler
 {
+    /** @internal */
     public function __construct(
         private DescriberRegistry $describers,
         private Sameness $sameness,

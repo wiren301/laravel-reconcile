@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile\Eloquent;
 
+/** @internal */
 final readonly class RelationSettings
 {
     /**

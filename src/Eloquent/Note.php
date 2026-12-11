@@ -7,6 +7,7 @@ namespace IonDonos\Reconcile\Eloquent;
  */
 final readonly class Note
 {
+    /** @internal */
     public function __construct(public string $table, public string $column) {}
 
     /**

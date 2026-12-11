@@ -29,6 +29,7 @@ use ReflectionNamedType;
 use ReflectionParameter;
 use ReflectionProperty;
 
+/** @internal */
 final class ClassDescriber implements Describer, Rebuilds
 {
     /** @var array<class-string, Shape> */

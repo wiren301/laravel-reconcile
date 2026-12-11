@@ -13,6 +13,8 @@ use IonDonos\Reconcile\Exceptions\CannotDescribe;
 
 /**
  * A row of the other record in a named relation, with the kept record's row it pairs with.
+ *
+ * @internal
  */
 final readonly class RelatedRow
 {

@@ -10,6 +10,7 @@ use IonDonos\Reconcile\Describers\Rebuilds;
 
 final readonly class ObjectMerge
 {
+    /** @internal */
     public function __construct(private MergePlan $plan, private Rebuilds $rebuilds) {}
 
     public function changes(): ChangeSet

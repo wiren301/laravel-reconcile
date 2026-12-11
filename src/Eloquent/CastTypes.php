@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 
+/** @internal */
 final class CastTypes
 {
     private const JSON_CLASSES = [AsArrayObject::class, AsCollection::class, AsEncryptedArrayObject::class, AsEncryptedCollection::class];

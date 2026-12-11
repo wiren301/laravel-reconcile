@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * Finds the has-one rows where the kept record has a soft-deleted row and the other one a live row. They are paired,
  * because there is only room for one, so the live one would be left behind or deleted.
+ *
+ * @internal
  */
 final readonly class TrashedRowInspector
 {

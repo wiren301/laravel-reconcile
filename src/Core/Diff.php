@@ -7,6 +7,7 @@ use IonDonos\Reconcile\Exceptions\ClassMismatch;
 use IonDonos\Reconcile\Exceptions\DuplicateKey;
 use IonDonos\Reconcile\Exceptions\UnreadableValue;
 
+/** @internal */
 final class Diff
 {
     public function __construct(private readonly Sameness $sameness) {}

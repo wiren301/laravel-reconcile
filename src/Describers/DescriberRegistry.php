@@ -4,6 +4,7 @@ namespace IonDonos\Reconcile\Describers;
 
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 
+/** @internal */
 final readonly class DescriberRegistry
 {
     /**

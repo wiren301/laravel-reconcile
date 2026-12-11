@@ -18,6 +18,8 @@ final readonly class MergePreview
      * @param  list<Conflict>  $conflicts  what stops the merge
      * @param  list<Note>  $notes
      * @param  array<string, mixed>  $uniqueMoves  column to the value, as stored, that the other record gives up so the kept one can have it
+     *
+     * @internal
      */
     public function __construct(
         public ChangeSet $fields,

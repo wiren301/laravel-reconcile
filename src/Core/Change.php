@@ -6,6 +6,8 @@ final readonly class Change
 {
     /**
      * @param  list<string|ItemKey>  $segments
+     *
+     * @internal
      */
     public function __construct(
         public array $segments,
@@ -22,6 +24,8 @@ final readonly class Change
 
     /**
      * @param  list<string|ItemKey>  $segments
+     *
+     * @internal
      */
     public static function render(array $segments): string
     {

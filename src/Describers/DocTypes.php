@@ -16,6 +16,7 @@ use ReflectionMethod;
 use ReflectionParameter;
 use ReflectionProperty;
 
+/** @internal */
 final class DocTypes
 {
     /** Words that PHPStan knows as a type and that are read here as the name of a class. */

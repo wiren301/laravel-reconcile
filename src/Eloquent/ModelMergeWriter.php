@@ -11,6 +11,8 @@ use IonDonos\Reconcile\Exceptions\MergeBlocked;
 
 /**
  * Writes a merge in one transaction. Whatever stops it rolls all of it back.
+ *
+ * @internal
  */
 final readonly class ModelMergeWriter
 {

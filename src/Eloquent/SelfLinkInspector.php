@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Model;
  *
  * @phpstan-import-type Place from RelationLists
  * @phpstan-import-type ForeignKey from SchemaCache
+ *
+ * @internal
  */
 final readonly class SelfLinkInspector
 {

@@ -19,6 +19,8 @@ final class UnreadableValue extends ReconcileException
 
     /**
      * A describer gave something else where the diff and the merge need a record they can compare.
+     *
+     * @internal
      */
     public static function noSnapshot(string $class, string $path, mixed $value): self
     {

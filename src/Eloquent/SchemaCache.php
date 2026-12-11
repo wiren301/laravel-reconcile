@@ -15,6 +15,8 @@ use Illuminate\Support\Arr;
  * with a dot or " as " in its name.
  *
  * @phpstan-type ForeignKey array{table: string, columns: list<string>, foreign_columns: list<string>, on_update: string, on_delete: string}
+ *
+ * @internal
  */
 final class SchemaCache
 {

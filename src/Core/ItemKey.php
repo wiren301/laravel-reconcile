@@ -9,6 +9,8 @@ final readonly class ItemKey implements Stringable
     /**
      * @param  list<string|int>  $values
      * @param  string|null  $group  the group of the item, see Snapshot
+     *
+     * @internal
      */
     public function __construct(public array $values, public ?string $group = null) {}
 
@@ -21,6 +23,7 @@ final readonly class ItemKey implements Stringable
         return implode(',', array_map(fn (string|int $value): string => addcslashes((string) $value, ',\\'), $this->values));
     }
 
+    /** @internal */
     public function id(): string
     {
         $key = $this->group === null ? $this->values : [$this->group, $this->values];
@@ -31,6 +34,8 @@ final readonly class ItemKey implements Stringable
 
     /**
      * The key as people read it. The values alone can be the same in two groups.
+     *
+     * @internal
      */
     public function label(): string
     {

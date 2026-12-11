@@ -16,6 +16,7 @@ final class MergePlan
         private readonly array $choices,
     ) {}
 
+    /** @internal */
     public static function make(Snapshot $keep, Snapshot $other, ChangeSet $changes, PickPolicy $policy, Sameness $sameness): self
     {
         $choices = [];
@@ -39,6 +40,7 @@ final class MergePlan
         return $this->choices[$path] ?? throw InvalidPick::because($path, 'no such change');
     }
 
+    /** @internal */
     public function pick(string $path, Choice $choice): self
     {
         $change = $this->changes->find($path) ?? throw InvalidPick::because($path, 'no such change');
@@ -54,6 +56,8 @@ final class MergePlan
      * Doesn't ask about an item that only the kept side has, as that can only be kept.
      *
      * @param  callable(Change): Choice  $decide
+     *
+     * @internal
      */
     public function pickUsing(callable $decide): self
     {
@@ -82,6 +86,8 @@ final class MergePlan
 
     /**
      * @param  array<array-key, mixed>  $picks  path to choice, as picks() gives them
+     *
+     * @internal
      */
     public function withPicks(array $picks): self
     {

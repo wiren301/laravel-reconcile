@@ -11,6 +11,8 @@ use Illuminate\Database\Query\JoinClause;
  * same, and a null never is.
  *
  * @phpstan-import-type Place from RelationLists
+ *
+ * @internal
  */
 final readonly class UniqueInspector
 {

@@ -4,6 +4,7 @@ namespace IonDonos\Reconcile\Exceptions;
 
 final class StaleMerge extends ReconcileException
 {
+    /** @internal */
     public static function for(string $class, int|string $keepKey, int|string $otherKey): self
     {
         return new self(sprintf(

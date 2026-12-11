@@ -8,6 +8,8 @@ use Illuminate\Database\Grammar;
 /**
  * A column by the name the database has for it, for one whose name Laravel would take apart: with a dot, an arrow or
  * " as " in it.
+ *
+ * @internal
  */
 final readonly class ExactColumn implements Expression
 {

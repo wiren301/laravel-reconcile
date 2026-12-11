@@ -11,6 +11,8 @@ use stdClass;
 /**
  * Reads rows by naming every column of their table. `select *` leaves out the invisible columns of MySQL, and a column
  * that a record was read without would look empty.
+ *
+ * @internal
  */
 final readonly class RowReader
 {

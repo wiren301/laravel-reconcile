@@ -30,6 +30,7 @@ final class Sameness
         '0' => false, 'false' => false, 'no' => false,
     ];
 
+    /** @internal */
     public function __construct(private readonly TypeDefaults $defaults = new TypeDefaults) {}
 
     public function normalize(Field $field, mixed $value, string $class, string $path): mixed
@@ -62,6 +63,7 @@ final class Sameness
         return $this->normalize($field, $a, $class, $path) === $this->normalize($field, $b, $class, $path);
     }
 
+    /** @internal */
     public function itemKey(Shape $item, Snapshot $snapshot, string $class, string $path): ItemKey
     {
         $values = [];

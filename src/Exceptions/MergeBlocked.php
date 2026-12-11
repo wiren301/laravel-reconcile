@@ -8,6 +8,8 @@ final class MergeBlocked extends ReconcileException
 {
     /**
      * @param  list<Conflict>  $conflicts
+     *
+     * @internal
      */
     public static function because(array $conflicts): self
     {

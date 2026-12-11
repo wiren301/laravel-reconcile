@@ -11,6 +11,8 @@ final readonly class Conflict
      * @param  list<string>  $columns
      * @param  int  $count  how many rows it is about
      * @param  string  $detail  never holds the value of a field, because it ends up in the message of MergeBlocked
+     *
+     * @internal
      */
     public function __construct(
         public ConflictKind $kind,

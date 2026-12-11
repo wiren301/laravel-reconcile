@@ -6,6 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * What ModelMergeWriter has to write: a plan that was checked against the locked records. Rows go by their stored key.
+ *
+ * @internal
  */
 final readonly class MergeWork
 {

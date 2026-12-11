@@ -14,6 +14,7 @@ final class CannotDescribe extends ReconcileException
         return new self(sprintf('%s: cannot describe the class, %s.', $class, $reason));
     }
 
+    /** @internal */
     public static function noDescriber(string $class): self
     {
         return new self(sprintf('%s: no describer supports this class.', $class));

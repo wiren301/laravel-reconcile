@@ -8,6 +8,8 @@ use IonDonos\Reconcile\Core\Snapshot;
 
 /**
  * Tells whether the stored records still are what a plan was made from.
+ *
+ * @internal
  */
 final readonly class Fingerprint
 {

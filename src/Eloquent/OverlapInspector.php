@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Model;
  * kept record can hold a row of the other one too, which is lost to it when that row is deleted.
  *
  * @phpstan-import-type Place from RelationLists
+ *
+ * @internal
  */
 final readonly class OverlapInspector
 {

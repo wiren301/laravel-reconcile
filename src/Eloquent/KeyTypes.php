@@ -7,6 +7,8 @@ use IonDonos\Reconcile\Core\FieldType;
 /**
  * Tells whether a column can hold a key that came from outside. PostgreSQL fails a query on one it can't hold, and the
  * transaction around it, and cuts text off at a NUL byte.
+ *
+ * @internal
  */
 final class KeyTypes
 {

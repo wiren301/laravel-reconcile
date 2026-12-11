@@ -21,6 +21,7 @@ use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use ReflectionClass;
 use Stringable;
 
+/** @internal */
 final class ModelDescriber implements Describer, SnapshotsPairs
 {
     /** @var array<class-string<Model>, Shape> */

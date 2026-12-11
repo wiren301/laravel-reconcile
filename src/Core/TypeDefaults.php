@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile\Core;
 
+/** @internal */
 final readonly class TypeDefaults
 {
     public function __construct(

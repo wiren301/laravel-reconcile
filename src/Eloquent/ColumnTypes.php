@@ -4,6 +4,7 @@ namespace IonDonos\Reconcile\Eloquent;
 
 use IonDonos\Reconcile\Core\FieldType;
 
+/** @internal */
 final class ColumnTypes
 {
     public static function fieldType(string $typeName, string $type): FieldType

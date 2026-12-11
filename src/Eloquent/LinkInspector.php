@@ -10,6 +10,8 @@ use Illuminate\Database\Query\Builder;
  *
  * @phpstan-import-type Place from RelationLists
  * @phpstan-import-type ForeignKey from SchemaCache
+ *
+ * @internal
  */
 final readonly class LinkInspector
 {

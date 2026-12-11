@@ -4,6 +4,8 @@ namespace IonDonos\Reconcile\Core;
 
 /**
  * The one way a float becomes text here. PHP's own conversion drops or adds digits by the precision setting.
+ *
+ * @internal
  */
 final class FloatText
 {

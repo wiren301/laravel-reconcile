@@ -13,6 +13,8 @@ enum Choice: string
 
     /**
      * Reads a choice that came from outside, such as a page that sent its picks.
+     *
+     * @internal
      */
     public static function read(mixed $value, string $path): self
     {

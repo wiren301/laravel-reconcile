@@ -16,6 +16,8 @@ use Illuminate\Database\Query\JoinClause;
  *
  * @phpstan-type Holder array{relation: string, place: Place, deleted: array<array-key, RelatedRow>, leaving: array<array-key, RelatedRow>}
  * @phpstan-type Found array{relation: string, link: ForeignKey, counts: array<array-key, int>, inside: list<array{relation: string, key: string, parent: string}>}
+ *
+ * @internal
  */
 final readonly class DeletedRowInspector
 {

@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile\Eloquent;
 
+/** @internal */
 final class ConnectionName
 {
     /**

@@ -7,6 +7,8 @@ use Illuminate\Database\Grammar;
 
 /**
  * A table by the name the database has for it, for one whose name Laravel would give a prefix or take apart.
+ *
+ * @internal
  */
 final readonly class ExactTable implements Expression
 {
