@@ -17,6 +17,8 @@ final class Sameness
         'Y-m-d',
         'Y-m-d H:i:s',
         'Y-m-d H:i:s.u',
+        'Y-m-d H:i:sP',
+        'Y-m-d H:i:s.uP',
         'Y-m-d\TH:i:sP',
         'Y-m-d\TH:i:s.uP',
         'Y-m-d\TH:i:s',
