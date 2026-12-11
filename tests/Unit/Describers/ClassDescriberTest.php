@@ -2,9 +2,19 @@
 
 use App\number;
 use Illuminate\Support\Collection;
+use IonDonos\Reconcile\Core\Change;
+use IonDonos\Reconcile\Core\ChangeKind;
+use IonDonos\Reconcile\Core\ChangeSet;
 use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Core\FillBlanks;
+use IonDonos\Reconcile\Core\ItemKey;
+use IonDonos\Reconcile\Core\MergePlan;
+use IonDonos\Reconcile\Core\Sameness;
+use IonDonos\Reconcile\Core\Shape;
+use IonDonos\Reconcile\Core\Snapshot;
 use IonDonos\Reconcile\Describers\ClassDescriber;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
+use IonDonos\Reconcile\Exceptions\UnreadableValue;
 use IonDonos\Reconcile\Rules\IgnoreCase;
 use IonDonos\Reconcile\Tests\Fixtures\Classes;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AbstractData;
@@ -152,4 +162,33 @@ describe('a name in the doc comment of a list', function () {
         ['texts', FieldType::Text], ['filled', FieldType::Text], ['classes', FieldType::Text],
         ['numbers', FieldType::Integer], ['range', FieldType::Integer],
     ]);
+});
+
+it('stops on a list of records it cannot rebuild, instead of leaving items out', function (array $keep, array $other, string $mention) {
+    $describer = new ClassDescriber;
+    $orders = $describer->shape(CustomerData::class)->field('orders');
+    $snapshot = fn (array $values): Snapshot => new Snapshot(
+        new Shape(CustomerData::class, [$orders]), $values, customerData(orders: [new OrderData(1, 'open')]),
+    );
+    $order = $describer->snapshot(new OrderData(2, 'open'));
+    $added = new Change(['orders', new ItemKey([2])], ChangeKind::Added, null, array_key_exists('added', $other) ? $other['added'] : $order, $orders);
+    unset($other['added']);
+    $plan = MergePlan::make($snapshot($keep), $snapshot($other), new ChangeSet([$added]), new FillBlanks, new Sameness);
+    expect(fn () => $describer->rebuild($plan))->toThrow(function (UnreadableValue $e) use ($mention) {
+        expect($e->getMessage())->toContain(CustomerData::class, 'at orders ', $mention);
+    });
+})->with([
+    'the kept list is no array' => [['orders' => collect()], ['orders' => []], 'Collection'],
+    'the other list is no array' => [['orders' => []], ['orders' => collect()], 'Collection'],
+    'an item is no snapshot' => [['orders' => [['id' => 1]]], ['orders' => []], 'array'],
+    'a taken item is no snapshot' => [['orders' => []], ['orders' => [], 'added' => new OrderData(2, 'open')], OrderData::class],
+]);
+
+it('stops on a list of values it cannot rebuild, instead of dropping the kept ones', function () {
+    $describer = new ClassDescriber;
+    $tags = $describer->shape(CustomerData::class)->field('tags');
+    $snapshot = fn (mixed $list): Snapshot => new Snapshot(new Shape(CustomerData::class, [$tags]), ['tags' => $list], customerData(tags: ['x']));
+    $added = new Change(['tags', new ItemKey(['y'])], ChangeKind::Added, null, 'y', $tags);
+    $plan = MergePlan::make($snapshot('x'), $snapshot(['y']), new ChangeSet([$added]), new FillBlanks, new Sameness);
+    expect(fn () => $describer->rebuild($plan))->toThrow(UnreadableValue::class, 'at tags cannot be read as value_list, it is string');
 });

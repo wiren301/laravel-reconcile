@@ -324,9 +324,9 @@ final class ClassDescriber implements Describer, Rebuilds
                 FieldType::Record => $this->recordSnapshot($shape, $field, $value),
                 FieldType::RecordList => array_map(
                     fn (mixed $item): Snapshot => $this->recordSnapshot($shape, $field, $item) ?? throw UnreadableValue::nullNotAllowed($shape->name, $field->name),
-                    $this->items($value),
+                    $this->items($shape, $field, $value),
                 ),
-                FieldType::ValueList => $this->items($value),
+                FieldType::ValueList => $this->items($shape, $field, $value),
                 default => $value,
             };
         }
@@ -350,12 +350,12 @@ final class ClassDescriber implements Describer, Rebuilds
     /**
      * @return list<mixed>
      */
-    private function items(mixed $list): array
+    private function items(Shape $shape, Field $field, mixed $list): array
     {
         return match (true) {
             $list instanceof Collection => array_values($list->all()),
             is_array($list) => array_values($list),
-            default => [],
+            default => throw UnreadableValue::for($shape->name, $field->name, $field->type, $list),
         };
     }
 
@@ -434,23 +434,21 @@ final class ClassDescriber implements Describer, Rebuilds
 
         $otherById = [];
 
-        foreach ($this->snapshots($other->value($field->name)) as $snapshot) {
+        foreach (Snapshot::listOf($other->value($field->name), $keep->shape->name, $field->name) as $snapshot) {
             $otherById[$this->idOf($itemShape, $snapshot, $keep, $field)] = $snapshot;
         }
 
         $items = [];
 
-        foreach ($this->snapshots($keep->value($field->name)) as $snapshot) {
+        foreach (Snapshot::listOf($keep->value($field->name), $keep->shape->name, $field->name) as $snapshot) {
             $id = $this->idOf($itemShape, $snapshot, $keep, $field);
             $items[] = isset($inside[$id], $otherById[$id])
                 ? $this->build($snapshot, $otherById[$id], $inside[$id], $depth + 2)
                 : $this->sourceOf($snapshot);
         }
 
-        foreach ($added as $snapshot) {
-            if ($snapshot instanceof Snapshot) {
-                $items[] = $this->sourceOf($snapshot);
-            }
+        foreach (Snapshot::listOf($added, $keep->shape->name, $field->name) as $snapshot) {
+            $items[] = $this->sourceOf($snapshot);
         }
 
         return $this->wrap($this->read($this->sourceOf($keep), $field->name), $items);
@@ -461,7 +459,7 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function rebuildValueList(Field $field, Snapshot $keep, array $mine, int $depth): mixed
     {
-        $values = $this->items($keep->value($field->name));
+        $values = $this->items($keep->shape, $field, $keep->value($field->name));
 
         foreach ($mine as $change) {
             if ($change->kind !== ChangeKind::Added || count($change->segments) !== $depth + 2) {
@@ -480,14 +478,6 @@ final class ClassDescriber implements Describer, Rebuilds
     private function wrap(mixed $original, array $items): mixed
     {
         return $original instanceof Collection ? new ($original::class)($items) : $items;
-    }
-
-    /**
-     * @return list<Snapshot>
-     */
-    private function snapshots(mixed $items): array
-    {
-        return is_array($items) ? array_values(array_filter($items, fn (mixed $item): bool => $item instanceof Snapshot)) : [];
     }
 
     private function idOf(Shape $itemShape, Snapshot $item, Snapshot $parent, Field $field): string

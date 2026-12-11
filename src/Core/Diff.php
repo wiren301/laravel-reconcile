@@ -60,6 +60,12 @@ final class Diff
      */
     private function record(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
     {
+        foreach ([$old, $new] as $value) {
+            if ($value !== null && ! $value instanceof Snapshot) {
+                throw UnreadableValue::noSnapshot($class, Change::render($path), $value);
+            }
+        }
+
         if ($old instanceof Snapshot && $new instanceof Snapshot) {
             $this->walk($old, $new, $path, $class, $changes);
         } elseif ($old !== null || $new !== null) {
@@ -74,8 +80,8 @@ final class Diff
     private function recordList(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
     {
         $item = $field->shape ?? throw CannotDescribe::field($class, Change::render($path), 'it has no item shape');
-        $before = $this->index($item, $this->snapshots($old), $class, $path);
-        $after = $this->index($item, $this->snapshots($new), $class, $path);
+        $before = $this->index($item, $old, $class, $path);
+        $after = $this->index($item, $new, $class, $path);
 
         foreach ($before as $id => [$key, $snapshot]) {
             if (isset($after[$id])) {
@@ -116,23 +122,14 @@ final class Diff
     }
 
     /**
-     * @return list<Snapshot>
-     */
-    private function snapshots(mixed $items): array
-    {
-        return is_array($items) ? array_values(array_filter($items, fn (mixed $item): bool => $item instanceof Snapshot)) : [];
-    }
-
-    /**
-     * @param  list<Snapshot>  $items
      * @param  list<string|ItemKey>  $path
      * @return array<string, array{ItemKey, Snapshot}>
      */
-    private function index(Shape $item, array $items, string $class, array $path): array
+    private function index(Shape $item, mixed $items, string $class, array $path): array
     {
         $indexed = [];
 
-        foreach ($items as $snapshot) {
+        foreach (Snapshot::listOf($items, $class, Change::render($path)) as $snapshot) {
             $key = $this->sameness->itemKey($item, $snapshot, $class, Change::render($path));
 
             if (isset($indexed[$key->id()])) {
@@ -153,7 +150,11 @@ final class Diff
     {
         $indexed = [];
 
-        foreach (is_array($items) ? $items : [] as $value) {
+        if ($items !== null && ! is_array($items)) {
+            throw UnreadableValue::for($class, Change::render($path), FieldType::ValueList, $items);
+        }
+
+        foreach ($items ?? [] as $value) {
             $normalized = $this->sameness->normalize($itemField, $value, $class, Change::render($path));
 
             if (! is_int($normalized) && ! is_string($normalized)) {

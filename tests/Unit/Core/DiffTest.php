@@ -9,6 +9,7 @@ use IonDonos\Reconcile\Core\Snapshot;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\ClassMismatch;
 use IonDonos\Reconcile\Exceptions\DuplicateKey;
+use IonDonos\Reconcile\Exceptions\UnreadableValue;
 
 describe('Diff', function () {
     it('finds nothing when the values are the same by the rules', function () {
@@ -65,4 +66,31 @@ describe('Diff', function () {
 
         diff($snapshot, $snapshot);
     })->throws(CannotDescribe::class, 'Customer: cannot describe orders');
+
+    it('stops on a list that is no array, instead of taking it for an empty one', function (string $field, string $type, mixed $list, bool $isBefore) {
+        $sides = [customer([]), new Snapshot(customerShape(), [...customer([])->values, $field => $list])];
+        expect(fn () => diff(...$isBefore ? array_reverse($sides) : $sides))->toThrow(function (UnreadableValue $e) use ($field, $type, $list) {
+            expect($e->getMessage())->toContain('Customer', "at {$field} ", $type, get_debug_type($list))->not->toContain('secret');
+        });
+    })->with(['records' => ['orders', 'record_list'], 'values' => ['tags', 'value_list']])
+        ->with(['a collection' => [collect(['secret'])], 'a text' => ['secret'], 'false' => [false]])->with(['before' => [true], 'after' => [false]]);
+
+    it('takes a list that is null or not there for an empty one', function () {
+        $empty = new Snapshot(customerShape(), [...customer([])->values, 'orders' => null, 'tags' => null]);
+        expect(diff($empty, customer([]))->isEmpty())->toBeTrue()
+            ->and(kinds(diff($empty, customer(['orders' => [['id' => 1, 'status' => 'open']], 'tags' => ['x']]))))->toBe(['orders[1]' => 'added', 'tags[x]' => 'added']);
+    });
+
+    it('stops on a record that the describer gave as something else', function (Closure $values, string $path, string $given) {
+        $sides = [customer([]), new Snapshot(customerShape(), [...customer([])->values, ...$values()])];
+        foreach ([$sides, array_reverse($sides)] as $pair) {
+            expect(fn () => diff(...$pair))->toThrow(function (UnreadableValue $e) use ($path, $given) {
+                expect($e->getMessage())->toContain('Customer', "at {$path} ", $given, 'Snapshot')->not->toContain('secret');
+            });
+        }
+    })->with([
+        'an array in a list' => [fn () => ['orders' => [snapshotOf(customerShape()->field('orders')->shape, ['id' => 1, 'status' => 'open']), ['id' => 2, 'status' => 'secret']]], 'orders', 'array'],
+        'null in a list' => [fn () => ['orders' => [null]], 'orders', 'null'],
+        'a nested array' => [fn () => ['address' => ['line' => 'secret']], 'address', 'array'],
+    ]);
 });

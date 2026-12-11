@@ -2,6 +2,8 @@
 
 namespace IonDonos\Reconcile\Core;
 
+use IonDonos\Reconcile\Exceptions\UnreadableValue;
+
 final readonly class Snapshot
 {
     /**
@@ -18,6 +20,24 @@ final readonly class Snapshot
     public function value(string $field): mixed
     {
         return $this->values[$field] ?? null;
+    }
+
+    /**
+     * A list of records as a describer gave it. Anything else than null or a list of snapshots stops, because leaving it
+     * out would look like a list without changes.
+     *
+     * @return list<self>
+     */
+    public static function listOf(mixed $items, string $class, string $path): array
+    {
+        if ($items !== null && ! is_array($items)) {
+            throw UnreadableValue::for($class, $path, FieldType::RecordList, $items);
+        }
+
+        return array_map(
+            fn (mixed $item): self => $item instanceof self ? $item : throw UnreadableValue::noSnapshot($class, $path, $item),
+            array_values($items ?? []),
+        );
     }
 
     /**
