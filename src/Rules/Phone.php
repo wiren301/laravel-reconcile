@@ -33,6 +33,11 @@ final readonly class Phone implements Rule
             return $value;
         }
 
-        return $util->isPossibleNumber($number) ? $util->format($number, PhoneNumberFormat::E164) : $value;
+        if (! $util->isPossibleNumber($number)) {
+            return $value;
+        }
+
+        // E.164 leaves the extension out, and two people at one company differ in nothing else.
+        return $util->format($number, PhoneNumberFormat::E164).($number->hasExtension() ? ';ext='.$number->getExtension() : '');
     }
 }
