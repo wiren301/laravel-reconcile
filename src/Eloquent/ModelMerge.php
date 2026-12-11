@@ -107,14 +107,15 @@ final readonly class ModelMerge
     }
 
     /**
-     * Asks about fields, rows only one record has and a has-one only one record has. Paired rows keep their choice.
+     * Asks about fields, and about rows and a has-one that only the other record has. What can only be kept stays kept,
+     * and paired rows keep their choice.
      *
      * @param  callable(Change): Choice  $decide
      */
     public function pickUsing(callable $decide): self
     {
         return $this->with(
-            $this->plan->pickUsing(fn (Change $change): Choice => RelatedRow::isInside($change) ? Choice::Keep : $decide($change)),
+            $this->plan->pickUsing(fn (Change $change): Choice => isset($this->keepOnly[$change->path()]) ? Choice::Keep : $decide($change)),
             $this->pairedChoices,
         );
     }

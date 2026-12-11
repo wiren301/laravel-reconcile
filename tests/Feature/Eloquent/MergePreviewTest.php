@@ -346,7 +346,7 @@ describe('picks', function () {
             ->and(fn () => $merge->withPicks(['addresses[Main 1]' => $choice]))->toThrow(InvalidPick::class, 'Invalid pick at addresses[Main 1]: unknown choice.');
     })->with(['unknown' => 'steal', 'null' => null, 'number' => 1, 'list' => [['leave']], 'object' => new stdClass]);
 
-    it('asks a function about fields, rows on one side and a has-one on one side only', function () {
+    it('asks a function about fields, and about rows and a has-one that only the other record has', function () {
         Customer::$configure = fn (Reconciliation $r) => $r->relation('orders')->relation('addresses', pairOn: ['line_1'])->relation('profile')->relation('avatar');
         [$keep, $other] = twoCustomers();
         $mine = $keep->orders()->create(['status' => 'open']);
@@ -360,9 +360,9 @@ describe('picks', function () {
         $merge = Reconcile::merge($keep, $other)->pick('addresses[Main 1]', Choice::Delete)->pickUsing(function (Change $change) use (&$asked): Choice {
             $asked[] = $change->path();
 
-            return $change->kind === ChangeKind::Removed ? Choice::Keep : Choice::Take;
+            return Choice::Take;
         });
-        expect($asked)->toBe(['name', "orders[{$mine->id}]", "orders[{$theirs->id}]", 'profile'])
+        expect($asked)->toBe(['name', "orders[{$theirs->id}]", 'profile'])
             ->and($merge->picks())->toEqualCanonicalizing([
                 'name' => 'take', "orders[{$mine->id}]" => 'keep', "orders[{$theirs->id}]" => 'take', 'addresses[Main 1].city' => 'keep',
                 'profile' => 'take', 'avatar.path' => 'keep', 'addresses[Main 1]' => 'delete', 'avatar' => 'leave',
@@ -372,11 +372,19 @@ describe('picks', function () {
             ->and($merge->choice('addresses[Main 1].city'))->toBe(Choice::Keep);
     });
 
-    it('refuses a function that takes a has-one the other record does not have', function () {
+    it('does not ask a function about a has-one the other record does not have', function () {
         Customer::$configure = fn (Reconciliation $r) => $r->relation('profile');
         [$keep, $other] = twoCustomers();
         $keep->profile()->create(['bio' => 'x']);
-        expect(fn () => Reconcile::merge($keep, $other)->pickUsing(fn () => Choice::Take))->toThrow(InvalidPick::class, 'profile');
+        $asked = [];
+        $merge = Reconcile::merge($keep, $other)->pickUsing(function (Change $change) use (&$asked): Choice {
+            $asked[] = $change->path();
+
+            return Choice::Take;
+        });
+        expect($asked)->toBe(['name'])
+            ->and($merge->picks())->toBe(['name' => 'take', 'profile' => 'keep'])
+            ->and(fn () => $merge->pick('profile', Choice::Take))->toThrow(InvalidPick::class, 'profile');
     });
 
     it('never asks the configured policy about a change inside a related row', function () {

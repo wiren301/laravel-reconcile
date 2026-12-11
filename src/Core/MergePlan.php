@@ -51,13 +51,19 @@ final class MergePlan
     }
 
     /**
+     * Doesn't ask about an item that only the kept side has, as that can only be kept.
+     *
      * @param  callable(Change): Choice  $decide
      */
     public function pickUsing(callable $decide): self
     {
-        $choices = [];
+        $choices = $this->choices;
 
         foreach ($this->changes as $change) {
+            if ($change->kind === ChangeKind::Removed) {
+                continue;
+            }
+
             $choice = $decide($change);
             self::guard($change, $choice);
             $choices[$change->path()] = $choice;
