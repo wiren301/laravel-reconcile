@@ -5,6 +5,7 @@ use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Core\Rule;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\TypeDefaults;
+use IonDonos\Reconcile\Eloquent\RelatedRow;
 use IonDonos\Reconcile\Exceptions\UnreadableValue;
 use IonDonos\Reconcile\Tests\Fixtures\Priority;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
@@ -159,4 +160,32 @@ describe('Sameness edge cases', function () {
         ['datetime', FieldType::DateTime],
         ['json', FieldType::Json],
     ]);
+});
+
+describe('floats, whatever the precision setting of PHP is', function () {
+    beforeEach(function () {
+        $this->precision = ini_get('precision');
+    });
+
+    afterEach(function () {
+        ini_set('precision', $this->precision);
+    });
+
+    it('compares them with all their digits', function (string $precision, FieldType $type, float|string $a, float|string $b, bool $same) {
+        ini_set('precision', $precision);
+        expect((new Sameness)->same(f($type), $a, $b, 'Customer', 'score'))->toBe($same);
+    })->with([['5'], ['14'], ['17'], ['-1']])->with(['decimal' => [FieldType::Decimal], 'text' => [FieldType::Text]])->with([
+        'two that differ in the last digit' => [0.1 + 0.2, 0.3, false],
+        'two large ones that differ' => [123456789012.34, 123456789012.35, false],
+        'a float and its own text' => [0.1, '0.1', true],
+        'a sum and its own text' => [0.1 + 0.2, '0.30000000000000004', true],
+    ]);
+
+    it('reads a long and a short one as the same number', function (string $precision) {
+        ini_set('precision', $precision);
+        expect((new Sameness)->normalize(f(FieldType::Decimal), 1.0E+25, 'Customer', 'score'))->toBe('1'.str_repeat('0', 25))
+            ->and((new Sameness)->normalize(f(FieldType::Decimal), 1.5E-7, 'Customer', 'score'))->toBe('0.00000015')
+            ->and((new Sameness)->normalize(f(FieldType::Decimal), 100000.0, 'Customer', 'score'))->toBe('100000')
+            ->and(RelatedRow::text(123456789012.34))->toBe('123456789012.34');
+    })->with([['5'], ['14'], ['17'], ['-1']]);
 });

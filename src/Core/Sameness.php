@@ -127,7 +127,9 @@ final class Sameness
      */
     private function text(mixed $value): ?string
     {
-        if (is_int($value) || is_float($value) || $value instanceof Stringable) {
+        if (is_float($value)) {
+            $value = FloatText::of($value);
+        } elseif (is_int($value) || $value instanceof Stringable) {
             $value = (string) $value;
         }
 
@@ -163,7 +165,7 @@ final class Sameness
         if (is_int($value)) {
             $value = (string) $value;
         } elseif (is_float($value)) {
-            $value = is_finite($value) ? (string) $value : null;
+            $value = is_finite($value) ? FloatText::of($value) : null;
         }
 
         if (! is_string($value)) {

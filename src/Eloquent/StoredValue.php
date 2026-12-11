@@ -3,6 +3,7 @@
 namespace IonDonos\Reconcile\Eloquent;
 
 use Illuminate\Database\Eloquent\Model;
+use IonDonos\Reconcile\Core\FloatText;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 
 final class StoredValue
@@ -41,6 +42,6 @@ final class StoredValue
      */
     public static function exact(mixed $value): mixed
     {
-        return is_float($value) ? sprintf('%.*H', -1, $value) : $value;
+        return is_float($value) ? FloatText::of($value) : $value;
     }
 }

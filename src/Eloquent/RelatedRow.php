@@ -5,6 +5,7 @@ namespace IonDonos\Reconcile\Eloquent;
 use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Core\FloatText;
 use IonDonos\Reconcile\Core\ItemKey;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Core\Snapshot;
@@ -105,7 +106,7 @@ final readonly class RelatedRow
             : $this->other->value($this->other->shape->key[0] ?? '');
 
         // A pivot's cast can turn its key into an object, such as an enum.
-        return is_scalar($key) ? (string) $key : $this->key;
+        return is_scalar($key) ? self::text($key) : $this->key;
     }
 
     /**
@@ -137,7 +138,7 @@ final readonly class RelatedRow
      */
     public static function text(mixed $key): string
     {
-        return is_scalar($key) ? (string) $key : '';
+        return is_float($key) ? FloatText::of($key) : (is_scalar($key) ? (string) $key : '');
     }
 
     public static function isInside(Change $change): bool
