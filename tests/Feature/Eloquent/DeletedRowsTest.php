@@ -153,6 +153,39 @@ describe('rows that point at a related row the merge deletes', function () {
         expectNothingWritten($merge, MergeBlocked::class);
     })->with(['integer keys' => [false], 'string keys' => [true]])->with(['the key' => ['parcel_code'], 'two other columns' => ['parcel_label,parcel_owner']]);
 
+    // MySQL takes the number 100 for the text 100A as well, and PostgreSQL doesn't compare a text with a number at all.
+    it('asks for a string key as text, also when it is digits only', function (bool $isPivot) {
+        twoLinks($isPivot, hasStringKeys: true);
+        [$table, $key] = $isPivot ? ['customer_parcel', 'parcel_code'] : ['parcels', 'code'];
+        Schema::table($table, fn (Blueprint $blueprint) => $blueprint->unsignedInteger('line')->nullable()->unique());
+        Schema::create('scans', fn (Blueprint $blueprint) => $blueprint->unsignedInteger('line'));
+        Schema::table('customers', fn (Blueprint $blueprint) => $blueprint->unsignedInteger('line')->nullable());
+        foreach (['scans', 'customers'] as $name) {
+            Schema::table($name, fn (Blueprint $blueprint) => $blueprint->foreign('line')->references('line')->on($table)->cascadeOnDelete());
+        }
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('owned', $isPivot ? null : ['label'], Shared::Delete);
+        [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
+        if ($isPivot) {
+            DB::table('parcels')->insert([['code' => '100', 'label' => 'x'], ['code' => '100A', 'label' => 'x']]);
+        }
+        $add = fn (Customer $customer, string $code, string $label, int $line) => DB::table($table)
+            ->insert([$key => $code, 'owner_id' => $customer->id, 'line' => $line, ...$isPivot ? [] : ['label' => $label]]);
+        $add($keep, $isPivot ? '100' : '99', 'x', 1);
+        $add($other, '100', 'x', 2);
+        $add($other, '100A', 'y', 3);
+        DB::table('customers')->update(['line' => 1]);
+        DB::table('scans')->insert(['line' => 3]);
+        $bindings = [];
+        DB::listen(function ($query) use (&$bindings) {
+            $bindings = [...$bindings, ...$query->bindings];
+        });
+
+        $merge = Reconcile::merge($keep->refresh(), $other->refresh());
+        expect(conflictsIn($merge->preview()))->toBe([])
+            ->and($merge->apply()->deleted['owned'])->toBe(['100'])
+            ->and($bindings)->toContain('100')->not->toContain(100);
+    })->with(['child rows' => [false], 'pivot rows' => [true]]);
+
     it('counts past the first 500 rows that are deleted', function () {
         [$keep, $other] = sharedAddresses();
         foreach ([$keep, $other] as $customer) {

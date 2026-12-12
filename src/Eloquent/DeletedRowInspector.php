@@ -129,7 +129,7 @@ final readonly class DeletedRowInspector
         $isAfterMove = false;
 
         foreach ($this->movedColumns($link, $holders) as $moved) {
-            foreach (array_chunk(array_keys($rows), self::BATCH) as $keys) {
+            foreach (array_chunk(array_map(strval(...), array_keys($rows)), self::BATCH) as $keys) {
                 $query = $this->rowsPointingAt($link, $place, $keys, $holders, $moved, $keep, $other);
 
                 foreach (($this->isLocking ? $query->lockForUpdate() : $query)->cursor() as $row) {
@@ -193,7 +193,7 @@ final readonly class DeletedRowInspector
      *
      * @param  ForeignKey  $link
      * @param  Place  $place
-     * @param  list<array-key>  $keys
+     * @param  list<string>  $keys
      * @param  list<Holder>  $holders
      * @param  list<string>  $moved
      */
@@ -252,7 +252,7 @@ final readonly class DeletedRowInspector
         }
 
         foreach ($records as $values) {
-            foreach (in_array(null, $values, true) ? [] : array_chunk(array_keys($rows), self::BATCH) as $keys) {
+            foreach (in_array(null, $values, true) ? [] : array_chunk(array_map(strval(...), array_keys($rows)), self::BATCH) as $keys) {
                 $place = RelationLists::place($other, $relation);
                 $query = $this->rows($place, $keys, $other);
 
@@ -273,7 +273,7 @@ final readonly class DeletedRowInspector
      * Rows of a relation of the other record.
      *
      * @param  Place  $place
-     * @param  list<array-key>  $keys
+     * @param  list<string>  $keys
      */
     private function rows(array $place, array $keys, Model $other): Builder
     {
