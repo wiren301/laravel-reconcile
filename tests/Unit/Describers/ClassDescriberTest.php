@@ -72,7 +72,7 @@ it('refuses a class it cannot describe, naming class and property', function (st
 
 it('refuses a class with nothing to describe, and says what a class needs', function (object $object) {
     expect(fn () => (new ClassDescriber)->shape($object::class))->toThrow(function (CannotDescribe $e) use ($object) {
-        expect($e->getMessage())->toContain($object::class, 'public promoted constructor property', 'describer');
+        expect($e->getMessage())->toContain($object::class, 'it has no promoted constructor property', 'describer');
     });
 })->with([
     'stdClass' => [(object) ['name' => 'a']],
@@ -86,10 +86,6 @@ it('refuses a class with nothing to describe, and says what a class needs', func
         {
             $this->name = $names[0];
         }
-    }],
-    'only private promoted properties' => [new class('a')
-    {
-        public function __construct(private string $name) {}
     }],
     'only static properties' => [new class
     {

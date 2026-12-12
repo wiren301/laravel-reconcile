@@ -174,7 +174,7 @@ $merged = Reconcile::merge($before, $after)
 // orders: [OrderData(1, 'paid'), OrderData(2, 'open')], tags: ['vip', 'news']
 ```
 
-A class it can't describe (`mixed`, a union other than `?T`, an array without a list doc, a list of a class that doesn't exist, a pure enum, nothing public to compare) throws `CannotDescribe`, which names it. It never guesses.
+A class it can't describe (`mixed`, a union other than `?T`, an array without a list doc, a list of a class that doesn't exist, a pure enum, no promoted properties at all) throws `CannotDescribe`, which names it. It never guesses.
 
 ## The rules
 

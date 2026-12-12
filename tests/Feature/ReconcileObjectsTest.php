@@ -7,6 +7,8 @@ use IonDonos\Reconcile\Exceptions\ClassMismatch;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\InvoiceData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\MoneyData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
 use IonDonos\Reconcile\Tests\Fixtures\FakeDescriber;
 
@@ -73,3 +75,26 @@ it('refuses different classes and unknown classes', function () {
 it('stops on two objects it cannot see into, instead of calling them the same', function (Closure $run) {
     expect(fn () => $run((object) ['name' => 'a'], (object) ['name' => 'b']))->toThrow(CannotDescribe::class, 'stdClass');
 })->with(['diff' => [fn (object $a, object $b) => Reconcile::diff($a, $b)], 'merge' => [fn (object $a, object $b) => Reconcile::merge($a, $b)]]);
+
+it('compares, and rebuilds, an object whose promoted properties are not public', function (Closure $make) {
+    $merge = Reconcile::merge($make(1, 'EUR'), $make(2, 'EUR'));
+    expect($merge->changes()->toArray())->toBe([['path' => 'amount', 'kind' => 'changed', 'old' => 1, 'new' => 2]])
+        ->and($merge->pick('amount', Choice::Take)->result())->toEqual($make(2, 'EUR'))
+        ->and(Reconcile::diff($make(1, 'EUR'), $make(1, 'EUR'))->isEmpty())->toBeTrue();
+})->with([
+    'private' => [fn (int $amount, string $currency) => new class($amount, $currency)
+    {
+        public function __construct(private int $amount, private string $currency) {}
+    }],
+    'protected' => [fn (int $amount, string $currency) => new class($amount, $currency)
+    {
+        public function __construct(protected int $amount, protected string $currency) {}
+    }],
+]);
+
+it('compares, and rebuilds, an object with private properties inside another one', function () {
+    $invoice = fn (int $amount) => new InvoiceData(7, new MoneyData($amount, 'EUR'));
+    $merge = Reconcile::merge($invoice(1), $invoice(2));
+    expect($merge->changes()->toArray())->toBe([['path' => 'total.amount', 'kind' => 'changed', 'old' => 1, 'new' => 2]])
+        ->and($merge->pick('total.amount', Choice::Take)->result())->toEqual($invoice(2));
+});

@@ -71,9 +71,9 @@ final class ClassDescriber implements Describer, Rebuilds
         $constructor = $reflection->getConstructor();
         $this->guardPublicProperties($reflection, $constructor);
 
-        if (! $this->hasPublicProperty($constructor)) {
+        if (! $this->hasPromotedProperty($constructor)) {
             // A describer is only asked for the objects that are compared, not for what they hold.
-            throw CannotDescribe::class($class, sprintf('it has no public promoted constructor property to compare. Give it at least one, or register a describer for %s', $this->describing[0] ?? 'it'));
+            throw CannotDescribe::class($class, sprintf('it has no promoted constructor property to compare. Give it at least one, or register a describer for %s', $this->describing[0] ?? 'it'));
         }
 
         $fields = [];
@@ -126,10 +126,10 @@ final class ClassDescriber implements Describer, Rebuilds
         }
     }
 
-    private function hasPublicProperty(?ReflectionMethod $constructor): bool
+    private function hasPromotedProperty(?ReflectionMethod $constructor): bool
     {
         foreach ($constructor?->getParameters() ?? [] as $parameter) {
-            if ($parameter->isPromoted() && $parameter->getDeclaringClass()?->getProperty($parameter->getName())->isPublic() === true) {
+            if ($parameter->isPromoted()) {
                 return true;
             }
         }
