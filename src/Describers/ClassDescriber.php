@@ -72,7 +72,8 @@ final class ClassDescriber implements Describer, Rebuilds
         $this->guardPublicProperties($reflection, $constructor);
 
         if (! $this->hasPublicProperty($constructor)) {
-            throw CannotDescribe::class($class, 'it has no public promoted constructor property to compare. Give it at least one, or register a describer for it');
+            // A describer is only asked for the objects that are compared, not for what they hold.
+            throw CannotDescribe::class($class, sprintf('it has no public promoted constructor property to compare. Give it at least one, or register a describer for %s', $this->describing[0] ?? 'it'));
         }
 
         $fields = [];

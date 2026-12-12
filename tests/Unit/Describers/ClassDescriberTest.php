@@ -97,6 +97,21 @@ it('refuses a class with nothing to describe, and says what a class needs', func
     }],
 ]);
 
+it('asks for a describer of the class that is compared, also when what it holds has nothing to describe', function (object $holder) {
+    expect(fn () => (new ClassDescriber)->shape($holder::class))->toThrow(function (CannotDescribe $e) use ($holder) {
+        expect($e->getMessage())->toStartWith('stdClass: ')->toEndWith('or register a describer for '.$holder::class.'.');
+    });
+})->with([
+    'in a property' => [new class(new stdClass)
+    {
+        public function __construct(public stdClass $value) {}
+    }],
+    'in a list' => [new class([])
+    {
+        public function __construct(/** @var list<stdClass> */ public array $items) {}
+    }],
+]);
+
 describe('a name in the doc comment of a list', function () {
     it('has to be a class that exists', function (object $object, string $name) {
         expect(fn () => (new ClassDescriber)->shape($object::class))->toThrow(function (CannotDescribe $e) use ($object, $name) {
