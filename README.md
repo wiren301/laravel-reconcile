@@ -6,7 +6,7 @@ Find what differs between two records by one set of rules, and merge duplicate E
 
 - **Diff.** Give it two objects of the same class and it lists what differs. Every type has one rule for "the same": `42` and `"42"` are never a change, and `' Jan@X.nl'` and `'jan@x.nl'` are not one once you add the `IgnoreCase` rule.
 - **Merge models.** Two customers turn out to be one person. You keep one, and the package moves the orders, tags and other related rows of the other onto it. Then it retires the other.
-- **Preview first.** Before it writes, it tells you what moves, what stays and what stops the merge. Nothing is dropped without being listed.
+- **Preview first.** Before it writes, it tells you what moves, what stays and what stops the merge. What it can't see is under [Limits](#limits).
 - **Plain classes too.** Readonly data classes get the same diff and merge, with no model and no database.
 
 It does not find duplicates (you say which two records are one), and it does not clean data: rules decide what counts as a change, and a merge writes values as they are stored.
@@ -17,6 +17,7 @@ Needs PHP 8.3 and Laravel 12 or 13.
 
 ```bash
 composer require iondonos/laravel-reconcile
+composer require giggsey/libphonenumber-for-php # only for the Phone rule, which the examples use
 ```
 
 The config file is optional:
@@ -25,7 +26,7 @@ The config file is optional:
 php artisan vendor:publish --tag=laravel-reconcile-config
 ```
 
-It holds three settings: `describers` (your own describer classes, checked first), `type_defaults` (switch off the default rule of a type) and `default_pick` (the class that decides what a merge takes, `FillBlanks` by default).
+It holds three settings: `describers` and `default_pick` (see [Your own rules, picks and describers](#your-own-rules-picks-and-describers)), and `type_defaults` (switch off the default rule of a type).
 
 ## Small project: models
 
@@ -67,7 +68,9 @@ class Customer extends Model
 }
 ```
 
-Merge `$other` into `$keep`:
+The trait is needed: without it `reconcile()` isn't called, and only the model's own fields are compared. A relation you name is a has-many, has-one, morph-many, morph-one, belongs-to-many, morph-to-many or morphed-by-many. Any other type throws `CannotDescribe`.
+
+Say `$keep` is customer 1, `Jan`, without a phone number, with order 1 and tag 1 (`role` is `owner`). `$other` is customer 2, `Jan de Vries`, with the same email and a phone number, orders 2 and 3, tag 1 (`payer`) and tag 2. Merge `$other` into `$keep`:
 
 ```php
 use IonDonos\Reconcile\Core\Choice;
@@ -80,7 +83,7 @@ $preview->isBlocked(); // false
 $preview->moving;      // ['orders' => ['2', '3'], 'tags' => ['2']]
 $preview->staying;     // ['orders' => [], 'tags' => [['key' => '1', 'reason' => 'paired']]]
 
-$merge->picks();       // ['name' => 'keep', 'phone' => 'take', ...]
+$merge->picks();       // ['name' => 'keep', 'phone' => 'take', 'orders[1]' => 'keep', 'orders[2]' => 'take', ...]
 $merge = $merge->pick('name', Choice::Take); // returns a new plan
 
 $result = $merge->apply();
@@ -92,8 +95,8 @@ What happened:
 
 - By default a field takes the other record's value only when the kept one is empty and the other is not. `phone` was empty on the kept record, so it was taken. `name` differed, so the kept one stayed until you picked `Take`.
 - Related rows that only the other record has moved to the kept record, with one `UPDATE` per relation. They are not recreated, and pivot columns go along.
-- Tag 1 is on both records, so it is paired. It stays on the other record, and its differing `role` shows in the preview. To delete paired rows instead, use `relation('tags', shared: Shared::Delete)`. That also deletes what hangs under them by a database cascade.
-- The other record was soft-deleted. A model without soft deletes must say how to retire it: `->retire(Retire::Mark, 'merged_into_id')` writes the kept key into that column, `->retire(Retire::Delete)` deletes the row. There is no default, because deleting can't be undone.
+- Tag 1 is on both records, so it is paired. It stays on the other record, and its differing `role` shows in the preview. To delete paired rows instead, use `relation('tags', shared: Shared::Delete)`.
+- The other record was soft-deleted. A model without soft deletes must say how to retire it: `->retire(Retire::Mark, 'merged_into_id')` writes the kept key into that column, `->retire(Retire::Delete)` deletes the row. There is no default, because deleting can't be undone. `Retire` and `Shared` are in `IonDonos\Reconcile\Eloquent`.
 - Both records are read again inside the transaction. Unsaved changes on `$keep` and `$other` are not part of the merge, and those instances stay as they were: refresh them after `apply()`.
 
 Picks are a path and a choice (`keep`, `take`, `leave`, `delete`), so a plan can go to a page and come back:
@@ -101,13 +104,16 @@ Picks are a path and a choice (`keep`, `take`, `leave`, `delete`), so a plan can
 ```php
 use IonDonos\Reconcile\Eloquent\ModelMerge;
 
-$data = $merge->toArray();                    // class, keys, fingerprint, picks
+$data = $merge->toArray(); // class, connection, keys, fingerprint, picks
 $result = ModelMerge::fromArray($data)->apply();
 ```
 
-`fromArray()` reads both records again. If either of them, or the keys of their related rows, changed since the plan was made, `apply()` throws `StaleMerge` and writes nothing. The array is trusted input: keep it on the server or sign it. The fingerprint shows that data is stale, not who sent it. Your code decides who may merge what.
+`fromArray()` and `apply()` both read the records again. If a compared field of the records or their paired rows changed since the plan was made, or related rows came or went, they throw `StaleMerge` and nothing is written. The array is trusted input: keep it on the server or sign it. The fingerprint shows that data is stale, not who sent it. Your code decides who may merge what.
 
-A model without `reconcile()` still works: its own fields are compared and no related rows move. `Reconciliation` also has `ignore()` and `include()` for columns (the key, timestamps, soft-delete column and `$hidden` attributes are left out by default), and `relation('addresses', pairOn: ['line_1'])` to pair has-many rows on columns, instead of treating each as new.
+Two more settings of `Reconciliation`:
+
+- `relation('addresses', pairOn: ['line_1'])` pairs has-many rows on columns, instead of treating each as new. A live and a soft-deleted row never pair.
+- `ignore('notes')` leaves a column out. The key, timestamps, soft-delete column, generated columns and `$hidden` attributes are always left out, and `include('api_token')` brings back a hidden one, not the others.
 
 `Reconcile::diff($before, $after)` also works on models and returns the changes without a merge.
 
@@ -143,6 +149,9 @@ final readonly class CustomerData
 ```
 
 ```php
+use IonDonos\Reconcile\Core\Choice;
+use IonDonos\Reconcile\Facades\Reconcile;
+
 $before = new CustomerData('Jan', 'Jan@Example.nl', '06 12345678', [new OrderData(1, 'open')], ['vip']);
 $after = new CustomerData('Jan', 'jan@example.nl', '+31612345678', [new OrderData(1, 'paid'), new OrderData(2, 'open')], ['vip', 'news']);
 
@@ -165,7 +174,7 @@ $merged = Reconcile::merge($before, $after)
 // orders: [OrderData(1, 'paid'), OrderData(2, 'open')], tags: ['vip', 'news']
 ```
 
-A class it can't describe (`mixed`, a union other than `?T`, an array without a list doc, a pure enum) throws `CannotDescribe` with the class and the property. It never guesses.
+A class it can't describe (`mixed`, a union other than `?T`, an array without a list doc, a list of a class that doesn't exist, a pure enum, nothing public to compare) throws `CannotDescribe`, which names it. It never guesses.
 
 ## The rules
 
@@ -186,29 +195,92 @@ A rule decides what counts as the same. It runs on both sides while comparing an
 
 A value that can't be read as its type throws `UnreadableValue` with the class, the path and the type it got, never the value.
 
-Rules you add to a field:
+Rules you add to a field, which run in the order you give them:
 
 - `IgnoreCase`: `Jan@X.nl` equals `jan@x.nl`.
-- `Phone('NL')`: numbers are compared in E.164 form, for a default region. Needs `composer require giggsey/libphonenumber-for-php`, otherwise `MissingPackage` is thrown.
-- Your own: a class that implements `IonDonos\Reconcile\Core\Rule` (one method, `normalize($value)`). On a model, pass it to `->rule('column', new YourRule)`.
+- `Phone('NL')`: numbers are compared in E.164 form with their extension, for a default region. Without its package it throws `MissingPackage`.
 
-Rules run in the order you give them.
+## Your own rules, picks and describers
+
+**A rule** implements `IonDonos\Reconcile\Core\Rule` (one method, `normalize($value)`). On a model, pass it to `->rule('column', new YourRule)`. On a plain class, make it an attribute.
+
+**A pick policy** decides what every new plan takes. Set it as `default_pick`:
+
+```php
+use IonDonos\Reconcile\Core\Change;
+use IonDonos\Reconcile\Core\Choice;
+use IonDonos\Reconcile\Core\FillBlanks;
+use IonDonos\Reconcile\Core\PickPolicy;
+use IonDonos\Reconcile\Core\Sameness;
+
+final class NeverTakePhone implements PickPolicy
+{
+    public function __construct(private FillBlanks $fillBlanks) {}
+
+    public function choose(Change $change, Sameness $sameness): Choice
+    {
+        return $change->path() === 'phone' ? Choice::Keep : $this->fillBlanks->choose($change, $sameness);
+    }
+}
+```
+
+For one plan, use `$merge->pickUsing(fn (Change $change) => Choice::Take)`. That asks only where there is something to choose, while a policy is also asked about a row that can only be kept. Paired rows keep the choice they have.
+
+**A describer** tells what there is to compare in a class the package can't read itself. This one is for a `Money` class with the methods `amount()` and `currency()`. Set it in `describers`, as `[MoneyDescriber::class]`:
+
+```php
+use IonDonos\Reconcile\Core\Field;
+use IonDonos\Reconcile\Core\FieldType;
+use IonDonos\Reconcile\Core\Shape;
+use IonDonos\Reconcile\Core\Snapshot;
+use IonDonos\Reconcile\Describers\Describer;
+
+final class MoneyDescriber implements Describer
+{
+    public function supports(object|string $subject): bool
+    {
+        return is_a($subject, Money::class, true);
+    }
+
+    public function shape(string $class): Shape
+    {
+        return new Shape($class, [
+            new Field('amount', FieldType::Decimal, nullable: false),
+            new Field('currency', FieldType::Text, nullable: false),
+        ]);
+    }
+
+    public function snapshot(object $subject): Snapshot
+    {
+        return new Snapshot($this->shape($subject::class), [
+            'amount' => $subject->amount(),
+            'currency' => $subject->currency(),
+        ]);
+    }
+}
+```
+
+- `snapshot()` gives a value for every field of the shape. One it leaves out counts as null.
+- A nested record (`FieldType::Record`) is a `Snapshot`, and a list of records (`FieldType::RecordList`) is a list of them. Their `Field` has a `shape:`, and the shape of a list item names its `key:`.
+- To merge as well, implement `IonDonos\Reconcile\Describers\Rebuilds`, whose `rebuild()` gets the plan and returns the merged object.
+- It is asked for the objects you compare, not for objects inside them.
 
 ## What stops a merge
 
 The preview is blocked (`isBlocked()`), and `apply()` throws `MergeBlocked`, when:
 
 - **A link nobody named.** Another table has a foreign key to this one, and rows point at the other record. The merge lists them. Name the relation, or leave them with `ignoreLink('notes', 'customer_id')`. A table without the connection's prefix goes in double quotes: `ignoreLink('"legacy_files"', 'vendor_id')`. A link with no rows is only a note.
-- **A unique clash.** A row that moves would break a unique index of its table, or a value you take is held by a third record, or can't be cleared on the other record. Pair the relation on the index's other columns, leave the row, or change the pick. A value you take from a unique column moves: it is cleared on the other record first, and the result lists it.
-- **Deleting the other record hurts.** With `Retire::Delete`, rows that a foreign key would cascade-delete, nullify or block are listed.
-- **Two relations disagree** about a row: one deletes it while another keeps or moves it, also when the kept record holds it. Give the row the same pick in both, or name only one relation.
+- **A unique clash.** A row that moves would break a unique index of its table, or a value you take is held by a third record, or can't be cleared on the other record. Pair the relation on the index's other columns, leave the row, or change the pick. A live and a soft-deleted row clash as well, and pairing doesn't help there. A value you take from a unique column moves: it is cleared on the other record first, and the result lists it.
+- **A delete takes more along.** A foreign key would delete or empty rows that still point at the other record (with `Retire::Delete`) or at a paired row you delete, or it refuses the delete. Pick `leave` for that paired row, or let those rows point at something else first. `ignoreLink()` doesn't help here.
+- **The kept has-one row is soft-deleted** and the other record's is live (`kept_row_trashed`). Restore or remove the kept one first. A has-one or morph-one with more than one row for a record, soft-deleted rows included, can't be read at all: `diff()` and `merge()` throw `CannotDescribe`. Remove the extra rows, or name a has-many over the same table instead.
+- **Two relations disagree** about a row: one deletes it while another keeps or moves it. Give the row the same pick in both, or name only one relation. When the kept record holds the row, only `leave` helps.
+- **A record would point at itself**, such as a parent merged into its child. Keep that field, or leave that row. A longer loop in a tree isn't checked.
 
 These throw a different error and write nothing:
 
-- The records are the same, of different classes or connections, or the other is already retired (`CannotMerge`).
+- The records are the same, of different classes or connections, the other is already retired, or the model has no soft deletes and no `retire()` (`CannotMerge`).
 - The plan is stale (`StaleMerge`).
 - A pick is not allowed (`InvalidPick`): a pick inside a paired related row, or a choice that doesn't fit the change.
-- The model has no way to retire the other record (`CannotMerge`): add soft deletes or call `retire()`.
 - A column can't be written safely (`CannotMerge`). A name with a dot, an arrow or ` as `, or a number such as `2024`, would make Laravel write to another column. When only the other record fills such a column, the default pick takes it and `Reconcile::merge()` itself throws, so a later `pick()` is too late. Use `ignore('old.phone')` or another pick policy.
 
 Every exception extends `IonDonos\Reconcile\Exceptions\ReconcileException`. The package catches none of its own.
@@ -219,9 +291,15 @@ Read these before the first merge on real data.
 
 **Bulk moves skip model events.** Related rows move with one `UPDATE` per relation, so the moved models fire no events (`updated_at` is still touched). Observers and audit logs don't see them. Where you need them, use `->relation('orders', rowByRow: true)`: it saves row by row and is slower. If a listener cancels a save, the merge stops with `CannotMerge` and rolls back.
 
-**Name polymorphic links.** A morph link has no foreign key, so the package can't see it: it moves only the morph relations you name. With `Retire::Delete`, morph rows that you picked to stay point at a record that is gone.
+**Links without a foreign key are invisible.** The package finds links by the foreign keys in the database. A polymorphic link has none, and neither has a plain `customer_id` column without a constraint. Unless you name the relation, such rows aren't moved, aren't listed and don't stop the merge: they keep pointing at the retired record, also when it is deleted. The same goes for such links to a paired row you delete.
 
-**Filtered relations are refused.** Name `orders`, not `paidOrders`. The merge moves every row that holds the key, soft-deleted and globally scoped rows included, and a row left out of a filtered relation would still point at the retired record. Relations that don't link on the primary key, or live on another connection, are refused too.
+**What isn't compared isn't shown.** `$hidden` attributes, columns you `ignore()` and pivot columns that aren't in `withPivot()` never show in the preview. Their values stay with the other record or its pivot row, and are gone when that is deleted.
+
+**Fields are picked one by one.** Taking `price` doesn't take its `currency`, and a `default_address_id` you take can point at an address that stays with the other record.
+
+**Some columns can't be compared.** Text that isn't valid UTF-8 and PostgreSQL binary columns need `ignore()`.
+
+**Filtered relations are refused.** Name `orders`, not `paidOrders`. The merge moves every row that holds the key, soft-deleted and globally scoped rows included, and a row left out of a filtered relation would still point at the retired record. A merge also refuses relations that don't link on the primary key or live on another connection.
 
 **Release 1 doesn't write inside related rows.** A tag both records have shows its differing pivot values in the preview, but a pick to take them throws `InvalidPick`. Paired rows are left or deleted, as the relation says.
 
@@ -229,7 +307,7 @@ Read these before the first merge on real data.
 
 **Other writers.** `apply()` locks both records, the rows of every named relation and the rows its checks count. On MySQL, without an index on the link column, that can lock much more of the table. A row that another process adds to the other record during the merge can land on the retired record afterwards. On PostgreSQL, don't call `apply()` inside a `REPEATABLE READ` transaction (not the default): a late row can be left behind unseen.
 
-**Databases.** A model on a runtime connection (`on()`, `setConnection()`) needs the same tables on its class's own connection. PostgreSQL partitions each show up as an unknown link: `ignoreLink` works, except with `Retire::Delete`.
+**Databases.** The test suite runs on SQLite, and merges were checked by hand on MySQL 8.0 and PostgreSQL 17. Others aren't tested. On a MySQL server with many databases a preview is slow, because the foreign keys of all of them are read. A model on a runtime connection (`on()`, `setConnection()`) needs the same tables on its class's own connection. PostgreSQL partitions each show up as an unknown link: `ignoreLink` works, except with `Retire::Delete`.
 
 **Results hold data.** `MergeResult` and the `RecordsMerged` event carry field values, so take care when logging them. The event's models carry every column, also ones MySQL marks invisible, unless the model hides them. The event fires after the commit: if a listener throws, `apply()` throws, but the merge is done. The result lists rows by primary key, and pivot rows by the related key. The preview lists them by what they pair on.
 
