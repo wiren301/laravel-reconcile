@@ -7,15 +7,15 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\JoinClause;
 
 /**
- * Finds the rows that point at a related row the merge deletes: the foreign key deletes them too, empties their link or
- * refuses the delete. Rows that the merge deletes itself don't count when they can go first, and this gives that order
- * as well. A soft delete triggers no foreign key.
+ * Finds the rows that point at a related row the merge deletes, or do once they have moved: the foreign key deletes them
+ * too, empties their link or refuses the delete. Rows that the merge deletes itself don't count when they can go first,
+ * and this gives that order as well. A soft delete triggers no foreign key.
  *
  * @phpstan-import-type Place from RelationLists
  * @phpstan-import-type ForeignKey from SchemaCache
  *
  * @phpstan-type Holder array{relation: string, place: Place, deleted: array<array-key, RelatedRow>, leaving: array<array-key, RelatedRow>}
- * @phpstan-type Found array{relation: string, link: ForeignKey, counts: array<array-key, int>, inside: list<array{relation: string, key: string, parent: string}>}
+ * @phpstan-type Found array{relation: string, link: ForeignKey, counts: array<array-key, int>, isAfterMove: bool, inside: list<array{relation: string, key: string, parent: string}>}
  *
  * @internal
  */
@@ -46,7 +46,7 @@ final readonly class DeletedRowInspector
         $rows = $this->byRelation($deleting);
         $conflicts = [];
 
-        foreach ($found as ['relation' => $relation, 'link' => $link, 'counts' => $counts, 'inside' => $inside]) {
+        foreach ($found as ['relation' => $relation, 'link' => $link, 'counts' => $counts, 'isAfterMove' => $isAfterMove, 'inside' => $inside]) {
             $parents = array_column(array_filter($inside, fn (array $row): bool => isset($circular[$row['relation']][$row['key']])), 'parent');
 
             foreach ([...$parents, ...$this->parentsOfRecords($relation, $link, $keep, $other, $settings, $taken, $cleared, $rows[$relation])] as $parent) {
@@ -54,7 +54,7 @@ final readonly class DeletedRowInspector
             }
 
             if ($counts !== []) {
-                $conflicts[] = $this->conflict($relation, $link, array_sum($counts), array_values(array_intersect_key($rows[$relation], $counts)), $other);
+                $conflicts[] = $this->conflict($relation, $link, array_sum($counts), $isAfterMove, array_values(array_intersect_key($rows[$relation], $counts)), $other);
             }
         }
 
@@ -101,7 +101,7 @@ final readonly class DeletedRowInspector
                 $holders = [];
 
                 foreach ($places as $name => $place) {
-                    // A row that moves by a column of the foreign key points at a row of the kept record from then on.
+                    // A row that moves by a column of the foreign key points at another row from then on.
                     $leaving = in_array($place['column'], $link['columns'], true) ? $moved[$name] ?? [] : [];
 
                     if ([...$leaving, ...$deleted[$name] ?? []] !== [] && $this->schema->isSameTable($connection, $place['table'], $link['table'])) {
@@ -121,52 +121,83 @@ final readonly class DeletedRowInspector
      * @param  Place  $place
      * @param  array<array-key, RelatedRow>  $rows  the deleted ones
      * @param  list<Holder>  $holders  the relations that hold rows of the table that points
-     * @return array{counts: array<array-key, int>, inside: list<array{relation: string, key: string, parent: string}>}
+     * @return array{counts: array<array-key, int>, isAfterMove: bool, inside: list<array{relation: string, key: string, parent: string}>}
      */
     private function pointing(string $relation, array $link, array $place, array $rows, array $holders, Model $keep, Model $other): array
     {
         $counts = $inside = [];
+        $isAfterMove = false;
 
-        foreach (array_chunk(array_keys($rows), self::BATCH) as $keys) {
-            $query = $this->rowsPointingAt($link, $place, $keys, $holders, $keep, $other);
+        foreach ($this->movedColumns($link, $holders) as $moved) {
+            foreach (array_chunk(array_keys($rows), self::BATCH) as $keys) {
+                $query = $this->rowsPointingAt($link, $place, $keys, $holders, $moved, $keep, $other);
 
-            foreach (($this->isLocking ? $query->lockForUpdate() : $query)->cursor() as $row) {
-                $row = array_map(RelatedRow::text(...), get_object_vars($row));
-                $parent = $row['reconcile_key'];
-                $held = array_filter($holders, fn (array $holder, int $position): bool => $row["reconcile_column_{$position}"] === (string) ModelDescriber::keyOf($other)
-                    && ($holder['place']['type'] === null || $row["reconcile_type_{$position}"] === $holder['place']['morphClass']), ARRAY_FILTER_USE_BOTH);
-                $child = null;
-                $isLeaving = false;
+                foreach (($this->isLocking ? $query->lockForUpdate() : $query)->cursor() as $row) {
+                    $row = array_map(RelatedRow::text(...), get_object_vars($row));
+                    $parent = $row['reconcile_key'];
+                    $held = array_filter($holders, fn (array $holder, int $position): bool => $row["reconcile_column_{$position}"] === (string) ModelDescriber::keyOf($other)
+                        && ($holder['place']['type'] === null || $row["reconcile_type_{$position}"] === $holder['place']['morphClass']), ARRAY_FILTER_USE_BOTH);
+                    $child = null;
+                    $leaving = [];
 
-                foreach ($held as $position => $holder) {
-                    $key = $row["reconcile_row_{$position}"];
-                    $child ??= isset($holder['deleted'][$key]) ? ['relation' => $holder['relation'], 'key' => $key, 'parent' => $parent] : null;
-                    $isLeaving = $isLeaving || isset($holder['leaving'][$key]);
-                }
+                    foreach ($held as $position => $holder) {
+                        $key = $row["reconcile_row_{$position}"];
+                        $child ??= isset($holder['deleted'][$key]) ? ['relation' => $holder['relation'], 'key' => $key, 'parent' => $parent] : null;
 
-                if ($child === null && ! $isLeaving) {
-                    $counts[$parent] = ($counts[$parent] ?? 0) + 1;
-                } elseif ($child !== null && $link['on_delete'] !== 'set null' && [$child['relation'], $child['key']] !== [$relation, $parent]) {
-                    // The link of a row that goes as well may be emptied. A row that points at itself doesn't count, like the
-                    // retired record itself: only MySQL refuses to delete one, and only when the foreign key restricts.
-                    $inside[] = $child;
+                        if (isset($holder['leaving'][$key])) {
+                            $leaving[] = $holder['place']['column'];
+                        }
+                    }
+
+                    if ($child === null && array_values(array_intersect($link['columns'], $leaving)) === $moved) {
+                        $counts[$parent] = ($counts[$parent] ?? 0) + 1;
+                        $isAfterMove = $isAfterMove || $moved !== [];
+                    } elseif ($child !== null && $moved === [] && $link['on_delete'] !== 'set null' && [$child['relation'], $child['key']] !== [$relation, $parent]) {
+                        // The link of a row that goes as well may be emptied. A row that points at itself doesn't count, like the
+                        // retired record itself: only MySQL refuses to delete one, and only when the foreign key restricts.
+                        $inside[] = $child;
+                    }
                 }
             }
         }
 
-        return ['counts' => $counts, 'inside' => $inside];
+        return ['counts' => $counts, 'isAfterMove' => $isAfterMove, 'inside' => $inside];
     }
 
     /**
-     * The rows that point at some of the deleted ones, each with the key of that one, and with what tells which relations
-     * of the other record hold it. The two records themselves are left out: theirs can be another value by then.
+     * Which columns of the foreign key can get the kept record's key together when a row moves, first of all none. A row
+     * can move by more than one when two relations hold it.
+     *
+     * @param  ForeignKey  $link
+     * @param  list<Holder>  $holders
+     * @return list<list<string>>
+     */
+    private function movedColumns(array $link, array $holders): array
+    {
+        $leaving = array_filter($holders, fn (array $holder): bool => $holder['leaving'] !== []);
+        $sets = [[]];
+
+        foreach (array_intersect($link['columns'], array_map(fn (array $holder): string => $holder['place']['column'], $leaving)) as $column) {
+            foreach ($sets as $set) {
+                $sets[] = [...$set, $column];
+            }
+        }
+
+        return $sets;
+    }
+
+    /**
+     * The rows that point at some of the deleted ones once these columns have the kept record's key, each with the key of
+     * that one, and with what tells which relations of the other record hold it. The two records themselves are left out:
+     * theirs can be another value by then.
      *
      * @param  ForeignKey  $link
      * @param  Place  $place
      * @param  list<array-key>  $keys
      * @param  list<Holder>  $holders
+     * @param  list<string>  $moved
      */
-    private function rowsPointingAt(array $link, array $place, array $keys, array $holders, Model $keep, Model $other): Builder
+    private function rowsPointingAt(array $link, array $place, array $keys, array $holders, array $moved, Model $keep, Model $other): Builder
     {
         $parents = $this->rows($place, $keys, $other)->select([$place['rowKey'].' as reconcile_key']);
 
@@ -175,11 +206,17 @@ final readonly class DeletedRowInspector
         }
 
         $query = $this->schema->rows($this->schema->connectionName($other), $link['table'])->select(['reconcile_key'])
-            ->joinSub($this->isLocking ? $parents->lockForUpdate() : $parents, 'reconcile_parents', function (JoinClause $join) use ($link): void {
+            ->joinSub($this->isLocking ? $parents->lockForUpdate() : $parents, 'reconcile_parents', function (JoinClause $join) use ($link, $moved, $keep): void {
                 foreach ($link['columns'] as $position => $column) {
-                    $join->on(new ExactColumn($column), '=', "reconcile_{$position}");
+                    in_array($column, $moved, true)
+                        ? $join->where("reconcile_{$position}", '=', ModelDescriber::keyOf($keep))
+                        : $join->on(new ExactColumn($column), '=', "reconcile_{$position}");
                 }
             });
+
+        foreach ($moved as $column) {
+            $query->where(new ExactColumn($column), '=', ModelDescriber::keyOf($other));
+        }
 
         foreach ($holders as $position => ['place' => $holder]) {
             $query->addSelect(["{$holder['rowKey']} as reconcile_row_{$position}", "{$holder['column']} as reconcile_column_{$position}"]);
@@ -317,7 +354,7 @@ final readonly class DeletedRowInspector
      * @param  ForeignKey  $link
      * @param  list<RelatedRow>  $rows
      */
-    private function conflict(string $relation, array $link, int $count, array $rows, Model $other): Conflict
+    private function conflict(string $relation, array $link, int $count, bool $isAfterMove, array $rows, Model $other): Conflict
     {
         $columns = implode(', ', $link['columns']);
         [$kind, $effect] = match ($link['on_delete']) {
@@ -328,9 +365,9 @@ final readonly class DeletedRowInspector
         $names = array_map(fn (RelatedRow $row): string => $row->name(), array_slice($rows, 0, self::NAMED_ROWS));
 
         return new Conflict($kind, $link['table'], $link['columns'], $count, sprintf(
-            'Deleting paired rows of the relation %s of %s %s (%s%s) %s rows in %s, soft-deleted ones included, that point at them through %s: %d. Pick leave for those rows of %s, or let the rows in %s point at something else first.',
+            'Deleting paired rows of the relation %s of %s %s (%s%s) %s rows in %s, soft-deleted ones included, that point at them%s through %s: %d. Pick leave for those rows of %s, or let the rows in %s point at something else first.',
             $relation, $other::class, ModelDescriber::keyOf($other), implode(', ', $names), count($rows) > self::NAMED_ROWS ? ' and more' : '',
-            $effect, $link['table'], $columns, $count, $relation, $link['table'],
+            $effect, $link['table'], $isAfterMove ? ' (some only once the merge has moved them)' : '', $columns, $count, $relation, $link['table'],
         ));
     }
 }

@@ -178,6 +178,7 @@ final readonly class ModelMergeWriter
         }
 
         foreach ($writers as $name => $writer) {
+            $writer->expectMoved($work->moving[$name]);
             $writer->expectNoOther(array_column($work->staying[$name], 'key'), $work->deleting[$name]);
         }
     }

@@ -708,6 +708,32 @@ describe('a merge that stops', function () {
         'force-deleting the other record' => [fn () => storedCustomers(fn (Reconciliation $r) => $r->retire(Retire::Delete)), fn () => Customer::forceDeleting(fn () => false), Customer::class, 'delete'],
     ]);
 
+    it('stops when a row that moved is not on the kept record any more', function (string $relation, Closure $give, bool $rowByRow, Closure $take) {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('profile', shared: Shared::Delete)->relation($relation, rowByRow: $rowByRow));
+        array_map(fn (Customer $customer) => $customer->profile()->create(['bio' => 'x']), [$keep, $other]);
+        $give($other);
+        $third = Customer::create(['name' => 'c']);
+        // After the move, and before the kept record is reported to have the row.
+        Profile::deleted(fn () => $take(DB::table((new Customer)->{$relation}() instanceof BelongsToMany ? 'customer_tag' : $relation), $third));
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, Customer::class." {$other->id}", Customer::class." {$keep->id}", "the relation {$relation}", 'moved');
+    })->with([
+        'has-many' => ['orders', fn (Customer $c) => $c->orders()->createMany([['status' => 'a'], ['status' => 'b']])],
+        'morph-many' => ['comments', fn (Customer $c) => $c->comments()->createMany([['body' => 'a'], ['body' => 'b']])],
+        'belongs-to-many' => ['tags', fn (Customer $c) => $c->tags()->attach([Tag::create(['name' => 'a'])->id, Tag::create(['name' => 'b'])->id])],
+    ])->with(['in bulk' => [false], 'row by row' => [true]])->with([
+        'one is deleted' => [fn (Builder $rows) => $rows->limit(1)->delete()],
+        'all are deleted' => [fn (Builder $rows) => $rows->delete()],
+        'they go to a third record' => [fn (Builder $rows, Customer $third) => $rows->update([collect(['customer_id', 'commentable_id'])->first(fn (string $column) => Schema::hasColumn($rows->from, $column)) => $third->id])],
+    ]);
+
+    it('stops when the events of one relation take away what another one moved', function () {
+        [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation('orders', rowByRow: true)->relation('comments', rowByRow: true));
+        $other->orders()->create(['status' => 'a']);
+        $other->comments()->create(['body' => 'x']);
+        Comment::saved(fn () => DB::table('orders')->delete());
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation orders');
+    });
+
     it('stops when a relation goes by a morph key without its type, next to the one with it', function (array $names) {
         Customer::resolveRelationUsing('untypedComments', fn (Customer $customer) => $customer->hasMany(Comment::class, 'commentable_id'));
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($names[0])->relation($names[1]));

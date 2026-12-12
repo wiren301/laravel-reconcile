@@ -397,6 +397,111 @@ it('does not count a moving row whose link moves along with it', function () {
     expect(DB::table('parcels')->value('owner_id'))->toBe($keep->id);
 });
 
+describe('a row that only points at a deleted one once it has moved', function () {
+    /**
+     * Parcels point at an address by its partner, with the same columns that the relations `parcels` and `sent` go by.
+     *
+     * @param  array<string, string>  $link  column of a parcel to column of an address
+     * @param  list<array<string, int>>  $addresses  by customer 1, 2 and 3, where that of customer 2 is deleted
+     */
+    function parcelsByPartner(array $link, array $addresses, string $onDelete = 'cascade', ?Closure $configure = null): void
+    {
+        Schema::table('addresses', function (Blueprint $table) use ($link) {
+            foreach (array_diff($link, ['customer_id']) as $column) {
+                $table->unsignedBigInteger($column)->nullable();
+            }
+        });
+        Schema::table('addresses', fn (Blueprint $table) => $table->unique(array_values($link), 'address_link'));
+        Schema::create('parcels', function (Blueprint $table) use ($link, $onDelete) {
+            $table->id('code');
+            foreach (array_keys($link) as $column) {
+                $table->unsignedBigInteger($column)->nullable();
+            }
+            $table->foreign(array_keys($link))->references(array_values($link))->on('addresses')->onDelete($onDelete);
+        });
+        Customer::resolveRelationUsing('parcels', fn (Customer $customer) => $customer->hasMany(Parcel::class, 'owner_id'));
+        Customer::resolveRelationUsing('sent', fn (Customer $customer) => $customer->hasMany(Parcel::class, 'giver_id'));
+        Customer::$configure = $configure ?? fn (Reconciliation $r) => $r->relation('addresses', ['line_1'], Shared::Delete)->relation('parcels');
+        $customers = array_map(fn (string $name): Customer => Customer::create(['name' => $name]), ['a', 'b', 'c']);
+        foreach ($addresses as $customer => $columns) {
+            $customers[$customer]->addresses()->create(['line_1' => 'x', 'city' => 'x'])->forceFill($columns)->save();
+        }
+    }
+
+    it('stops the merge, and moves when the address may stay', function (string $onDelete, string $kind) {
+        parcelsByPartner(['owner_id' => 'partner_id'], [['partner_id' => 3], ['partner_id' => 1], ['partner_id' => 2]], $onDelete);
+        DB::table('parcels')->insert([['code' => 71, 'owner_id' => 2], ['code' => 72, 'owner_id' => 2], ['code' => 73, 'owner_id' => 3]]);
+        $merge = Reconcile::merge(Customer::find(1), Customer::find(2));
+        expect(conflictsIn($merge->preview()))->toBe(["{$kind} parcels(owner_id) 2"]);
+        expectNothingWritten($merge, MergeBlocked::class, 'parcels', 'owner_id', 'row 2 of addresses', Customer::class.' 2', 'once the merge has moved them', 'Pick leave');
+
+        expect($merge->pick('addresses[x]', Choice::Leave)->apply()->moved['parcels'])->toBe(['71', '72'])
+            ->and(DB::table('parcels')->where('owner_id', 1)->pluck('code')->all())->toBe([71, 72]);
+    })->with('on delete');
+
+    it('does not count one that stays', function () {
+        parcelsByPartner(['owner_id' => 'partner_id'], [['partner_id' => 3], ['partner_id' => 1], ['partner_id' => 2]]);
+        DB::table('parcels')->insert([['code' => 71, 'owner_id' => 2], ['code' => 72, 'owner_id' => 2]]);
+        $merge = Reconcile::merge(Customer::find(1), Customer::find(2))->pick('parcels[71]', Choice::Leave);
+        expect(conflictsIn($merge->preview()))->toBe(['delete_cascades parcels(owner_id) 1']);
+        $merge = $merge->pick('parcels[72]', Choice::Leave);
+        expect(conflictsIn($merge->preview()))->toBe([])->and($merge->apply()->moved['parcels'])->toBe([])
+            ->and(DB::table('parcels')->where('owner_id', 2)->count())->toBe(2);
+    });
+
+    it('goes by the other columns of the foreign key as they are', function () {
+        parcelsByPartner(['owner_id' => 'partner_id', 'number' => 'number'], [['partner_id' => 1, 'number' => 5], ['partner_id' => 1, 'number' => 6], ['partner_id' => 2, 'number' => 6]]);
+        Customer::find(3)->addresses()->create(['line_1' => 'y', 'city' => 'x'])->forceFill(['partner_id' => 2, 'number' => 5])->save();
+        DB::table('parcels')->insert([['code' => 71, 'owner_id' => 2, 'number' => 5], ['code' => 72, 'owner_id' => 2, 'number' => null], ['code' => 73, 'owner_id' => 2, 'number' => 6]]);
+        expect(conflictsIn(Reconcile::merge(Customer::find(1), Customer::find(2))->preview()))->toBe(['delete_cascades parcels(owner_id,number) 1']);
+        DB::table('parcels')->where('code', 73)->delete();
+        $merge = Reconcile::merge(Customer::find(1), Customer::find(2));
+        expect(conflictsIn($merge->preview()))->toBe([])->and($merge->apply()->moved['parcels'])->toBe(['71', '72'])
+            ->and(DB::table('parcels')->where('owner_id', 1)->count())->toBe(2);
+    });
+
+    it('goes by every column that moves, and by those only', function (array $deleted, array $leave, array $conflicts) {
+        $both = fn (int $partner, int $giver): array => ['partner_id' => $partner, 'giver_id' => $giver];
+        parcelsByPartner(['owner_id' => 'partner_id', 'giver_id' => 'giver_id'], [$both(3, 3), $both(...$deleted), $both(2, 2)],
+            configure: fn (Reconciliation $r) => $r->relation('addresses', ['line_1'], Shared::Delete)->relation('parcels')->relation('sent'));
+        DB::table('parcels')->insert(['code' => 71, 'owner_id' => 2, 'giver_id' => 2]);
+        $merge = Reconcile::merge(Customer::find(1), Customer::find(2))->withPicks(array_fill_keys($leave, 'leave'));
+        expect(conflictsIn($merge->preview()))->toBe($conflicts);
+    })->with([
+        'both move' => [[1, 1], [], ['delete_cascades parcels(owner_id,giver_id) 1']],
+        'both move, past it' => [[1, 2], [], []],
+        'the first moves' => [[1, 2], ['sent[71]'], ['delete_cascades parcels(owner_id,giver_id) 1']],
+        'the second moves' => [[2, 1], ['parcels[71]'], ['delete_cascades parcels(owner_id,giver_id) 1']],
+        'the second moves, past it' => [[1, 1], ['parcels[71]'], []],
+    ]);
+
+    it('finds it in a pivot table', function () {
+        Schema::table('addresses', fn (Blueprint $table) => $table->unsignedBigInteger('partner_id')->nullable()->unique());
+        Schema::create('visits', function (Blueprint $table) {
+            $table->foreignId('customer_id')->nullable()->constrained('addresses', 'partner_id')->cascadeOnDelete();
+            $table->foreignId('tag_id')->constrained();
+        });
+        Customer::resolveRelationUsing('visited', fn (Customer $customer) => $customer->belongsToMany(Tag::class, 'visits'));
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('visited')->relation('addresses', ['line_1'], Shared::Delete);
+        $customers = array_map(fn (string $name): Customer => Customer::create(['name' => $name]), ['a', 'b', 'c']);
+        foreach ([3, 1, 2] as $customer => $partner) {
+            $customers[$customer]->addresses()->create(['line_1' => 'x', 'city' => 'x'])->forceFill(['partner_id' => $partner])->save();
+        }
+        $customers[1]->visited()->attach(Tag::create(['name' => 'x']));
+        $merge = Reconcile::merge($customers[0], $customers[1]);
+        expect(conflictsIn($merge->preview()))->toBe(['delete_cascades visits(customer_id) 1']);
+        expectNothingWritten($merge, MergeBlocked::class, 'visits');
+    });
+
+    it('is locked when it is counted', function () {
+        showLocks();
+        parcelsByPartner(['owner_id' => 'partner_id'], [['partner_id' => 3], ['partner_id' => 1], ['partner_id' => 2]]);
+        DB::table('parcels')->insert(['code' => 71, 'owner_id' => 2]);
+        $counted = preg_grep('/"parcels".*"addresses"/', queriesInside(Reconcile::merge(Customer::find(1), Customer::find(2))));
+        expect($counted)->toHaveCount(4)->and(substr_count(implode(' ', $counted), 'for update'))->toBe(8);
+    });
+});
+
 it('locks the rows it counts', function () {
     showLocks();
     [$keep, $other, , $address] = sharedAddresses(configure: fn (Reconciliation $r) => $r->relation('addresses', ['line_1'], Shared::Delete)->relation('comments', ['body'], Shared::Delete));

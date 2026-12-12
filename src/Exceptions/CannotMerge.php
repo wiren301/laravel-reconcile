@@ -89,6 +89,12 @@ final class CannotMerge extends ReconcileException
     }
 
     /** @internal */
+    public static function movedAway(string $class, int|string $keepKey, int|string $otherKey, string $relation): self
+    {
+        return self::because($class, $keepKey, $class, $otherKey, sprintf('not every row of the relation %s that moved is on the kept record now; a foreign key, a trigger or a model event took it away', $relation));
+    }
+
+    /** @internal */
     public static function notAModel(string $class): self
     {
         return new self(sprintf('Cannot merge %s: it is not a model class.', $class));

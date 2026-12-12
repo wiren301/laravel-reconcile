@@ -64,6 +64,21 @@ final readonly class RelatedRowWriter
     }
 
     /**
+     * Stops when a row that moved isn't on the kept record any more. What was written since can have taken it along: by a
+     * foreign key that the checks don't see, a trigger or a model event.
+     *
+     * @param  list<string>  $keys
+     */
+    public function expectMoved(array $keys): void
+    {
+        foreach (array_chunk($keys, self::BATCH) as $batch) {
+            if ($this->countMoved($batch) !== count($batch)) {
+                throw CannotMerge::movedAway($this->other::class, $this->keepKey, $this->otherKey, $this->name);
+            }
+        }
+    }
+
+    /**
      * Stops when the other record still has a row that isn't one of these: it was added after the check. Counts rows,
      * because a pivot table can have a second one with the same key.
      *
@@ -123,12 +138,22 @@ final readonly class RelatedRowWriter
             }
         }
 
+        if ($this->countMoved($keys) !== count($keys)) {
+            throw CannotMerge::notMoved($this->other::class, $this->keepKey, $this->otherKey, $this->name);
+        }
+    }
+
+    /**
+     * How many of the rows with these keys the kept record has, locked.
+     *
+     * @param  list<string>  $keys
+     */
+    private function countMoved(array $keys): int
+    {
         // A row whose link is its primary key goes by the kept record's key now.
         $moved = $this->place['rowKey'] === $this->place['column'] ? [$this->keepKey] : $keys;
 
-        if (LockingRead::of($this->table($this->keepKey, $moved), [$this->place['rowKey']], true)->count() !== count($keys)) {
-            throw CannotMerge::notMoved($this->other::class, $this->keepKey, $this->otherKey, $this->name);
-        }
+        return LockingRead::of($this->table($this->keepKey, $moved), [$this->place['rowKey']], true)->count();
     }
 
     /**
