@@ -291,6 +291,9 @@ describe('what moves', function () {
             }
         });
         Customer::resolveRelationUsing('createdTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class)->withTimestamps(updatedAt: false));
+        if ($relation === 'createdTags' && in_array(false, (new Customer)->createdTags()->getPivotColumns(), true)) {
+            $this->markTestSkipped('This Laravel takes false for the name of the column.');
+        }
         Customer::resolveRelationUsing('updatedTags', fn (Customer $customer) => $customer->belongsToMany(Tag::class)->withPivot('updated_at'));
         $this->travelTo('2026-02-02 10:00:00');
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($relation, rowByRow: $rowByRow));
