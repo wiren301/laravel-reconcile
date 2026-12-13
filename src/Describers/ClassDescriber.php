@@ -154,7 +154,7 @@ final class ClassDescriber implements Describer, Rebuilds
             throw CannotDescribe::field($class->getName(), $name, 'its type must be a single named type, not a union, intersection or mixed');
         }
 
-        $property = $class->getProperty($name);
+        $property = $this->property($class, $name);
         $rules = [];
 
         foreach ($property->getAttributes() as $attribute) {
@@ -320,7 +320,7 @@ final class ClassDescriber implements Describer, Rebuilds
         $values = [];
 
         foreach ($shape->fields as $field) {
-            $value = $this->read($subject, $field->name);
+            $value = $this->read($shape, $subject, $field->name);
 
             $values[$field->name] = match ($field->type) {
                 FieldType::Record => $this->recordSnapshot($shape, $field, $value),
@@ -361,9 +361,24 @@ final class ClassDescriber implements Describer, Rebuilds
         };
     }
 
-    private function read(object $subject, string $property): mixed
+    private function read(Shape $shape, object $subject, string $property): mixed
     {
-        return (new ReflectionProperty($subject, $property))->getValue($subject);
+        // The object can be of a subclass, which doesn't know the private properties of the described class.
+        $class = class_exists($shape->name) && $subject instanceof $shape->name ? $shape->name : $subject::class;
+
+        return $this->property(new ReflectionClass($class), $property)->getValue($subject);
+    }
+
+    /**
+     * A private property is only known to the class that declares it, and a promoted one comes with the constructor.
+     *
+     * @param  ReflectionClass<object>  $class
+     */
+    private function property(ReflectionClass $class, string $name): ReflectionProperty
+    {
+        $promoted = $class->getConstructor()?->getDeclaringClass()->getProperty($name);
+
+        return $promoted?->isPrivate() === true ? $promoted : $class->getProperty($name);
     }
 
     private function sourceOf(Snapshot $snapshot): object
@@ -382,7 +397,7 @@ final class ClassDescriber implements Describer, Rebuilds
             $mine = array_values(array_filter($taken, fn (Change $change): bool => $change->segments[$depth] === $field->name));
 
             $arguments[$field->name] = $mine === []
-                ? $this->read($this->sourceOf($keep), $field->name)
+                ? $this->read($keep->shape, $this->sourceOf($keep), $field->name)
                 : $this->rebuildField($field, $keep, $other, $mine, $depth);
         }
 
@@ -396,7 +411,7 @@ final class ClassDescriber implements Describer, Rebuilds
     {
         foreach ($mine as $change) {
             if (count($change->segments) === $depth + 1) {
-                return $this->read($this->sourceOf($other), $field->name);
+                return $this->read($other->shape, $this->sourceOf($other), $field->name);
             }
         }
 
@@ -453,7 +468,7 @@ final class ClassDescriber implements Describer, Rebuilds
             $items[] = $this->sourceOf($snapshot);
         }
 
-        return $this->wrap($this->read($this->sourceOf($keep), $field->name), $items);
+        return $this->wrap($this->read($keep->shape, $this->sourceOf($keep), $field->name), $items);
     }
 
     /**
@@ -471,7 +486,7 @@ final class ClassDescriber implements Describer, Rebuilds
             $values[] = $change->new;
         }
 
-        return $this->wrap($this->read($this->sourceOf($keep), $field->name), $values);
+        return $this->wrap($this->read($keep->shape, $this->sourceOf($keep), $field->name), $values);
     }
 
     /**

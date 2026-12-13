@@ -6,10 +6,16 @@ use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\ClassMismatch;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\BasketData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\InvoiceData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\LooseNamedData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\MoneyData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\NamedData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\NetPriceData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\PriceData;
+use IonDonos\Reconcile\Tests\Fixtures\Classes\SalePriceData;
 use IonDonos\Reconcile\Tests\Fixtures\FakeDescriber;
 
 it('finds no change for case and spaces in an email', function () {
@@ -97,4 +103,25 @@ it('compares, and rebuilds, an object with private properties inside another one
     $merge = Reconcile::merge($invoice(1), $invoice(2));
     expect($merge->changes()->toArray())->toBe([['path' => 'total.amount', 'kind' => 'changed', 'old' => 1, 'new' => 2]])
         ->and($merge->pick('total.amount', Choice::Take)->result())->toEqual($invoice(2));
+});
+
+it('compares, and rebuilds, an object whose private properties are of the class it extends', function () {
+    $merge = Reconcile::merge(new SalePriceData(1, 'EUR'), new SalePriceData(2, 'USD'));
+    expect($merge->changes()->toArray())->toBe([
+        ['path' => 'amount', 'kind' => 'changed', 'old' => 1, 'new' => 2],
+        ['path' => 'currency', 'kind' => 'changed', 'old' => 'EUR', 'new' => 'USD'],
+    ])->and($merge->pick('amount', Choice::Take)->result())->toEqual(new SalePriceData(2, 'EUR'));
+});
+
+it('compares an object inside another one by the class it is declared as', function (PriceData $old, PriceData $new) {
+    expect(Reconcile::diff(new BasketData($old), new BasketData($new))->toArray())
+        ->toBe([['path' => 'price.amount', 'kind' => 'changed', 'old' => 1, 'new' => 2]]);
+})->with([
+    'with the same constructor' => [new SalePriceData(1, 'EUR'), new SalePriceData(2, 'EUR')],
+    'with a constructor of its own' => [new NetPriceData(1), new NetPriceData(2)],
+]);
+
+it('goes by the rules that a class gives to a property of the one it extends', function () {
+    expect(Reconcile::diff(new LooseNamedData('Book'), new LooseNamedData('BOOK'))->isEmpty())->toBeTrue()
+        ->and(Reconcile::diff(new NamedData('Book'), new NamedData('BOOK'))->isEmpty())->toBeFalse();
 });
