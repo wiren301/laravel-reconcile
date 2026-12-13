@@ -110,6 +110,8 @@ $result = ModelMerge::fromArray($data)->apply();
 
 `fromArray()` and `apply()` both read the records again. If a compared field of the records or their paired rows changed since the plan was made, or related rows came or went, they throw `StaleMerge` and nothing is written. The array is trusted input: keep it on the server or sign it. The fingerprint shows that data is stale, not who sent it. Your code decides who may merge what.
 
+Take the paths from `picks()`, not from the keys in the preview: with `pairOn` (below), the soft-deleted address `Main 1` has the path `addresses:trashed[Main 1]`, while the preview lists it as `Main 1 (trashed)`.
+
 Two more settings of `Reconciliation`:
 
 - `relation('addresses', pairOn: ['line_1'])` pairs has-many rows on columns, instead of treating each as new. A live and a soft-deleted row never pair.
@@ -307,7 +309,7 @@ Read these before the first merge on real data.
 
 **Other writers.** `apply()` locks both records, the rows of every named relation and the rows its checks count. On MySQL, without an index on the link column, that can lock much more of the table. A row that another process adds to the other record during the merge can land on the retired record afterwards. On PostgreSQL, don't call `apply()` inside a `REPEATABLE READ` transaction (not the default): a late row can be left behind unseen.
 
-**Databases.** The test suite runs on SQLite, and merges were checked by hand on MySQL 8.0 and PostgreSQL 17. Others aren't tested. On a MySQL server with many databases a preview is slow, because the foreign keys of all of them are read. A model on a runtime connection (`on()`, `setConnection()`) needs the same tables on its class's own connection. PostgreSQL partitions each show up as an unknown link: `ignoreLink` works, except with `Retire::Delete`.
+**Databases.** The test suite runs on SQLite, and merges were checked by hand on MySQL 8.0 and PostgreSQL 17. Others aren't tested. On a MySQL server with many databases a preview is slow, because the foreign keys of all of them are read. A model on a runtime connection (`on()`, `setConnection()`) needs the same tables on its class's own connection. On MySQL, a paired row that points at itself through a foreign key with `restrict` or `no action` can't be deleted: the preview doesn't say so, `apply()` throws a `QueryException` and everything rolls back. PostgreSQL partitions each show up as an unknown link: `ignoreLink` works, except with `Retire::Delete`. When a partitioned table points at a paired row you delete, the merge stops, also when it deletes the rows in that table itself: pick `leave` for the paired row.
 
 **Results hold data.** `MergeResult` and the `RecordsMerged` event carry field values, so take care when logging them. The event's models carry every column, also ones MySQL marks invisible, unless the model hides them. The event fires after the commit: if a listener throws, `apply()` throws, but the merge is done. The result lists rows by primary key, and pivot rows by the related key. The preview lists them by what they pair on.
 
