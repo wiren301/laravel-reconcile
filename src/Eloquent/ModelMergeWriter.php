@@ -99,11 +99,13 @@ final readonly class ModelMergeWriter
             $this->writeFields($work, $this->stored($work->other, $taken));
         }
 
-        $writers = $this->writeRows($work);
+        $writers = $this->writers($work);
+        $counts = $this->countMoving($work, $writers);
+        $this->writeRows($work, $writers);
         $deleted = $this->retire($work);
         $records = $this->read($work->keep, $work->keepKey, $work->otherKey);
         $kept = $records[$work->keepKey] ?? throw CannotMerge::notStored($work->keep::class, $work->keepKey, $work->otherKey, 'kept');
-        $this->expectMoved($work, $writers);
+        $this->expectMoved($work, $writers, $counts);
         $after = $this->stored($kept, $taken);
 
         $result = new MergeResult(
@@ -147,23 +149,32 @@ final readonly class ModelMergeWriter
     }
 
     /**
-     * @return array<string, RelatedRowWriter> by relation
+     * @return array<string, RelatedRowWriter> by relation, in the order in which they move their rows
      */
-    private function writeRows(MergeWork $work): array
+    private function writers(MergeWork $work): array
     {
         $relations = $work->settings->relations();
         // The first of two relations over the same link moves the rows, so the one that asks to save each goes first.
         uasort($relations, fn (RelationSettings $a, RelationSettings $b): int => $b->rowByRow <=> $a->rowByRow);
-        $writers = $deleted = [];
 
-        foreach ($relations as $name => $relation) {
-            $writer = new RelatedRowWriter($this->reader, $work->other, $work->otherKey, $work->keepKey, $name);
+        return array_map(fn (RelationSettings $relation): RelatedRowWriter => new RelatedRowWriter(
+            $this->reader, $work->other, $work->otherKey, $work->keepKey, $relation->name,
+        ), $relations);
+    }
 
-            if (! $this->isMoved($writer, $writers, $work->other)) {
-                $writer->move($work->moving[$name], $work->staying[$name] === [] && $work->deleting[$name] === [], $relation->rowByRow);
+    /**
+     * @param  array<string, RelatedRowWriter>  $writers
+     */
+    private function writeRows(MergeWork $work, array $writers): void
+    {
+        $earlier = $deleted = [];
+
+        foreach ($writers as $name => $writer) {
+            if (! $this->isMoved($writer, $earlier, $work->other)) {
+                $writer->move($work->moving[$name], $work->staying[$name] === [] && $work->deleting[$name] === [], $work->settings->relations()[$name]->rowByRow);
             }
 
-            $writers[$name] = $writer;
+            $earlier[$name] = $writer;
         }
 
         foreach ($work->deleteSteps as $step) {
@@ -184,8 +195,6 @@ final readonly class ModelMergeWriter
         foreach ($writers as $name => $writer) {
             $writer->expectNoOther(array_column($work->staying[$name], 'key'), $work->deleting[$name]);
         }
-
-        return $writers;
     }
 
     /**
@@ -222,19 +231,55 @@ final readonly class ModelMergeWriter
     }
 
     /**
-     * Checks what the result calls moved, at the very end: retiring the other record can take a row along as well.
+     * How many rows the kept record has with the keys of those that move, per relation.
      *
      * @param  array<string, RelatedRowWriter>  $writers
+     * @return array<string, int>
      */
-    private function expectMoved(MergeWork $work, array $writers): void
+    private function countMoving(MergeWork $work, array $writers): array
     {
-        foreach ($writers as $name => $writer) {
-            // The other record can be a related row of its own, and then this delete is meant.
-            $isGone = $work->settings->retirement() === Retire::Delete && ! $writer->place['isPivot']
-                && $this->schema->isTableOf($work->other, $writer->place['table']);
+        $counts = [];
 
-            $writer->expectMoved($isGone ? array_values(array_diff($work->moving[$name], [(string) $work->otherKey])) : $work->moving[$name]);
+        foreach ($writers as $name => $writer) {
+            $counts[$name] = $writer->countKept($work->moving[$name]);
         }
+
+        return $counts;
+    }
+
+    /**
+     * Checks what the result calls moved, at the very end: what was written since can have taken a row along, by a foreign
+     * key that the checks don't see, a trigger or a model event. Retiring the other record can do that as well.
+     *
+     * @param  array<string, RelatedRowWriter>  $writers
+     * @param  array<string, int>  $before  what countMoving() gave before any row moved
+     */
+    private function expectMoved(MergeWork $work, array $writers, array $before): void
+    {
+        foreach ($this->countMoving($work, $writers) as $name => $count) {
+            $gone = $this->isDeletedRow($work, $writers[$name], $work->moving[$name]) ? 1 : 0;
+
+            if ($count !== $before[$name] + count($work->moving[$name]) - $gone) {
+                throw CannotMerge::movedAway($work->other::class, $work->keepKey, $work->otherKey, $name);
+            }
+        }
+    }
+
+    /**
+     * Whether the other record was one of the counted rows itself, and is deleted now. That is meant.
+     *
+     * @param  list<string>  $moving
+     */
+    private function isDeletedRow(MergeWork $work, RelatedRowWriter $writer, array $moving): bool
+    {
+        if ($work->settings->retirement() !== Retire::Delete || $writer->place['isPivot'] || ! $this->schema->isTableOf($work->other, $writer->place['table'])) {
+            return false;
+        }
+
+        $stored = fn (string $column): string => RelatedRow::text(StoredValue::of($work->other, $column));
+
+        return in_array($stored($writer->place['rowKey']), $moving, true)
+            && in_array($stored($writer->place['column']), [(string) $work->keepKey, (string) $work->otherKey], true);
     }
 
     /**

@@ -267,6 +267,85 @@ it('moves thousands of rows in one statement', function () {  // Review Focus 4
         ->and(collect(DB::getQueryLog())->filter(fn ($q) => str_starts_with($q['query'], 'update "orders"'))->count())->toBe(1);
 });
 
+/**
+ * Two customers with rows in a table `prefs`, and a third one with the row "x 3". The key of their model isn't unique.
+ *
+ * @param  list<string>  $keep  the labels of rows that are called x
+ * @param  list<string>  $other
+ * @return array{Customer, Customer, Customer}
+ */
+function customersWithPrefs(string $key, array $keep, array $other, bool $rowByRow, bool $hasThird = false, bool $inCapitals = false): array
+{
+    Schema::create('prefs', function (Blueprint $table) {
+        $table->foreignId('customer_id')->constrained();
+        $table->string('name')->collation('nocase');
+        $table->string('label');
+    });
+    $byName = new class extends Model
+    {
+        public $incrementing = false;
+
+        public $timestamps = false;
+
+        protected $table = 'prefs';
+
+        protected $primaryKey = 'name';
+
+        protected $keyType = 'string';
+    };
+    $byCustomer = new class extends Model
+    {
+        public $incrementing = false;
+
+        public $timestamps = false;
+
+        protected $table = 'prefs';
+
+        protected $primaryKey = 'customer_id';
+    };
+    $class = $key === 'name' ? $byName::class : $byCustomer::class;
+    Customer::resolveRelationUsing('prefs', fn (Customer $customer) => $customer->hasMany($class, 'customer_id'));
+    $two = storedCustomers(fn (Reconciliation $r) => $r->relation('prefs', ['label'], rowByRow: $rowByRow));
+    $three = [...$two, Customer::create(['name' => 'c'])];
+
+    foreach ([$keep, $other, $hasThird ? ['3'] : []] as $i => $labels) {
+        foreach ($labels as $label) {
+            DB::table('prefs')->insert(['customer_id' => $three[$i]->id, 'name' => $i === 0 && $inCapitals ? 'X' : 'x', 'label' => $label]);
+        }
+    }
+
+    return $three;
+}
+
+/**
+ * A relation over the own table, whose model goes by another column than the record does.
+ */
+function referralsBy(string $column): void
+{
+    $byCode = new class extends Model
+    {
+        public $timestamps = false;
+
+        protected $table = 'members';
+
+        protected $primaryKey = 'code';
+
+        protected $keyType = 'string';
+    };
+    $byRegion = new class extends Model
+    {
+        public $timestamps = false;
+
+        protected $table = 'members';
+
+        protected $primaryKey = 'region';
+
+        protected $keyType = 'string';
+    };
+    $class = $column === 'code' ? $byCode::class : $byRegion::class;
+    Member::resolveRelationUsing('referralsByColumn', fn (Member $member) => $member->hasMany($class, 'referrer_id'));
+}
+
 describe('what moves', function () {
     it('changes nothing on a moved row but its link and updated_at', function (bool $rowByRow, bool $partly) {
         $this->travelTo('2026-01-01 10:00:00');
@@ -1643,4 +1722,65 @@ describe('relations on another database', function () {
             (new Tag)->setConnection('second')->newQuery(), $customer, 'customer_tag', 'customer_id', 'tag_id', 'id', 'id', 'remote',
         )],
     ]);
+});
+
+describe('related rows whose key is not unique', function () {
+    it('moves them next to the rows that the kept record has', function (string $key, bool $rowByRow, array $mine, bool $inCapitals) {
+        [$keep, $other] = customersWithPrefs($key, $mine, ['1', '2'], $rowByRow, inCapitals: $inCapitals);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('prefs')->orderBy('label')->pluck('customer_id', 'label')->all())->toBe(array_fill_keys([...$mine, '1', '2'], $keep->id))
+            ->and($result->moved)->toBe(['prefs' => $key === 'name' ? ['x', 'x'] : [(string) $other->id, (string) $other->id]]);
+    })->with(['a key of their own' => ['name'], 'the link itself' => ['customer_id']])->with(['in bulk' => [false], 'row by row' => [true]])->with([
+        'it has none' => [[], false],
+        'it has one' => [['0'], false],
+        'it has one in capitals' => [['0'], true],
+    ]);
+
+    it('leaves the row of a third record alone in bulk', function (string $key) {
+        [$keep, $other, $third] = customersWithPrefs($key, ['0'], ['1'], false, hasThird: true);
+        Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('prefs')->orderBy('label')->pluck('customer_id', 'label')->all())->toBe(['0' => $keep->id, '1' => $keep->id, '3' => $third->id]);
+    })->with(['a key of their own' => ['name'], 'the link itself' => ['customer_id']]);
+
+    it('stops when saving a row takes along the one of a third record', function () {
+        [$keep, $other] = customersWithPrefs('name', ['0'], ['1'], true, hasThird: true);
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation prefs');
+    });
+
+    it('stops when one that moved is gone, whatever the kept record had', function (string $key, bool $rowByRow) {
+        [$keep, $other] = customersWithPrefs($key, ['0'], ['1', '2'], $rowByRow);
+        Customer::deleted(fn () => DB::table('prefs')->where('label', '1')->delete());
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation prefs', 'moved');
+    })->with(['a key of their own' => ['name'], 'the link itself' => ['customer_id']])->with(['in bulk' => [false], 'row by row' => [true]]);
+});
+
+describe('rows of the own table that go by another column, with a full delete', function () {
+    it('lets the other record go when it is one of them', function (string $column) {
+        referralsBy($column);
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('referralsByColumn', ['name'])->ignore('code')->ignore('region'), ['code' => 'A', 'region' => 'south'], ['code' => 'B', 'region' => 'north']);
+        $other->update(['referrer_id' => $other->id]);
+        $third = Member::create(['name' => 'c', 'code' => 'C', 'region' => 'north', 'referrer_id' => $other->id]);
+        Reconcile::merge($keep, $other)->pick('referrer_id', Choice::Keep)->apply();
+        expect(Member::pluck('referrer_id', 'id')->all())->toBe([$keep->id => null, $third->id => $keep->id]);
+    })->with(['a unique one' => ['code'], 'one that two rows share' => ['region']]);
+
+    it('lets the other record go when a row that moved looks like it', function (bool $isOfKept) {
+        referralsBy('region');
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('referralsByColumn', ['name'])->ignore('region'), [], ['region' => 'north']);
+        $other->update(['referrer_id' => $isOfKept ? $keep->id : null]);
+        $third = Member::create(['name' => 'c', 'region' => 'north', 'referrer_id' => $other->id]);
+        $merge = Reconcile::merge($keep, $other);
+        ($isOfKept ? $merge->pick('referrer_id', Choice::Keep) : $merge)->apply();
+        expect(Member::pluck('referrer_id', 'id')->all())->toBe([$keep->id => null, $third->id => $keep->id]);
+    })->with(['and it is a row of nobody' => [false], 'and it is a row of the kept record' => [true]]);
+
+    it('stops when a row that moved and looks like it is gone', function (string $column, bool $isItsOwn) {
+        referralsBy($column);
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('referralsByColumn', ['name'])->ignore('code')->ignore('region'), [], ['code' => 'B', 'region' => 'north']);
+        $other->update(['referrer_id' => $isItsOwn ? $other->id : $keep->id]);
+        // Its code reads as the id of the other record.
+        $third = Member::create(['name' => 'c', 'code' => (string) $other->id, 'region' => 'north', 'referrer_id' => $other->id]);
+        Member::deleted(fn () => DB::table('members')->where('id', $third->id)->update(['referrer_id' => null]));
+        expectNothingWritten(Reconcile::merge($keep, $other)->pick('referrer_id', Choice::Keep), CannotMerge::class, 'the relation referralsByColumn', 'moved');
+    })->with(['by its code' => ['code', false], 'by a region that they share' => ['region', false], 'the other record being one too' => ['region', true]]);
 });

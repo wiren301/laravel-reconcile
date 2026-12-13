@@ -64,18 +64,22 @@ final readonly class RelatedRowWriter
     }
 
     /**
-     * Stops when a row that moved isn't on the kept record any more. What was written since can have taken it along: by a
-     * foreign key that the checks don't see, a trigger or a model event.
+     * How many rows with these keys the kept record has, locked. The key of a related model doesn't have to be unique, so
+     * a row that moved is only known by what this is more than before.
      *
      * @param  list<string>  $keys
      */
-    public function expectMoved(array $keys): void
+    public function countKept(array $keys): int
     {
+        // A row whose link is its primary key goes by the kept record's key once it moved.
+        $keys = $keys !== [] && $this->place['rowKey'] === $this->place['column'] ? [$this->keepKey] : array_values(array_unique($keys));
+        $count = 0;
+
         foreach (array_chunk($keys, self::BATCH) as $batch) {
-            if ($this->countMoved($batch) !== count($batch)) {
-                throw CannotMerge::movedAway($this->other::class, $this->keepKey, $this->otherKey, $this->name);
-            }
+            $count += LockingRead::of($this->table($this->keepKey, $batch), [$this->place['rowKey']], true)->count();
         }
+
+        return $count;
     }
 
     /**
@@ -129,6 +133,8 @@ final readonly class RelatedRowWriter
      */
     private function saveEach(array $keys): void
     {
+        $before = $this->countKept($keys);
+
         foreach ($this->rows($keys) as $row) {
             // As stored, because a mutator or a cast of the row could make another key of it.
             $row->setRawAttributes(array_replace($row->getAttributes(), $this->changes()));
@@ -138,22 +144,9 @@ final readonly class RelatedRowWriter
             }
         }
 
-        if ($this->countMoved($keys) !== count($keys)) {
+        if ($this->countKept($keys) !== $before + count($keys)) {
             throw CannotMerge::notMoved($this->other::class, $this->keepKey, $this->otherKey, $this->name);
         }
-    }
-
-    /**
-     * How many of the rows with these keys the kept record has, locked.
-     *
-     * @param  list<string>  $keys
-     */
-    private function countMoved(array $keys): int
-    {
-        // A row whose link is its primary key goes by the kept record's key now.
-        $moved = $this->place['rowKey'] === $this->place['column'] ? [$this->keepKey] : $keys;
-
-        return LockingRead::of($this->table($this->keepKey, $moved), [$this->place['rowKey']], true)->count();
     }
 
     /**
