@@ -99,10 +99,11 @@ final readonly class ModelMergeWriter
             $this->writeFields($work, $this->stored($work->other, $taken));
         }
 
-        $this->writeRows($work);
+        $writers = $this->writeRows($work);
         $deleted = $this->retire($work);
         $records = $this->read($work->keep, $work->keepKey, $work->otherKey);
         $kept = $records[$work->keepKey] ?? throw CannotMerge::notStored($work->keep::class, $work->keepKey, $work->otherKey, 'kept');
+        $this->expectMoved($work, $writers);
         $after = $this->stored($kept, $taken);
 
         $result = new MergeResult(
@@ -145,7 +146,10 @@ final readonly class ModelMergeWriter
         }
     }
 
-    private function writeRows(MergeWork $work): void
+    /**
+     * @return array<string, RelatedRowWriter> by relation
+     */
+    private function writeRows(MergeWork $work): array
     {
         $relations = $work->settings->relations();
         // The first of two relations over the same link moves the rows, so the one that asks to save each goes first.
@@ -178,9 +182,10 @@ final readonly class ModelMergeWriter
         }
 
         foreach ($writers as $name => $writer) {
-            $writer->expectMoved($work->moving[$name]);
             $writer->expectNoOther(array_column($work->staying[$name], 'key'), $work->deleting[$name]);
         }
+
+        return $writers;
     }
 
     /**
@@ -214,6 +219,22 @@ final readonly class ModelMergeWriter
         }
 
         return $other;
+    }
+
+    /**
+     * Checks what the result calls moved, at the very end: retiring the other record can take a row along as well.
+     *
+     * @param  array<string, RelatedRowWriter>  $writers
+     */
+    private function expectMoved(MergeWork $work, array $writers): void
+    {
+        foreach ($writers as $name => $writer) {
+            // The other record can be a related row of its own, and then this delete is meant.
+            $isGone = $work->settings->retirement() === Retire::Delete && ! $writer->place['isPivot']
+                && $this->schema->isTableOf($work->other, $writer->place['table']);
+
+            $writer->expectMoved($isGone ? array_values(array_diff($work->moving[$name], [(string) $work->otherKey])) : $work->moving[$name]);
+        }
     }
 
     /**

@@ -734,6 +734,54 @@ describe('a merge that stops', function () {
         expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation orders');
     });
 
+    it('stops when deleting the other record takes along a row that moved', function (string $class, bool $hasStringKeys, string $onDelete) {
+        $table = (new $class)->getTable();
+        $key = fn (Blueprint $blueprint, string $name) => $hasStringKeys ? $blueprint->string($name) : $blueprint->unsignedBigInteger($name);
+        Schema::table($table, fn (Blueprint $blueprint) => $key($blueprint, 'partner')->nullable()->unique());
+        Schema::create('parcels', function (Blueprint $blueprint) use ($key, $table, $onDelete) {
+            $key($blueprint, 'code')->primary();
+            $key($blueprint, 'owner')->nullable();
+            $blueprint->foreign('owner')->references('partner')->on($table)->onDelete($onDelete);
+        });
+        $class::resolveRelationUsing('owned', fn (Model $record) => $record->hasMany(Parcel::class, 'owner'));
+        $class::$configure = fn (Reconciliation $r) => $r->relation('owned')->ignore('partner')->retire(Retire::Delete);
+        [$keep, $other, $third] = array_map(fn (string $name): Model => $class::create(['name' => $name]), ['a', 'b', 'c']);
+        // The row points at the third record now, and at the other one once it has moved.
+        DB::table($table)->where($keep->getKeyName(), $other->getKey())->update(['partner' => $keep->getKey()]);
+        DB::table($table)->where($keep->getKeyName(), $third->getKey())->update(['partner' => $other->getKey()]);
+        DB::table('parcels')->insert(['code' => $hasStringKeys ? '100A' : 100, 'owner' => $other->getKey()]);
+        $merge = Reconcile::merge($keep->fresh(), $other->fresh());
+        expect(conflictsIn($merge->preview()))->toBe([]);
+        expectNothingWritten($merge, CannotMerge::class, "{$class} {$other->getKey()}", "{$class} {$keep->getKey()}", 'the relation owned', 'moved', 'a foreign key');
+    })->with(['integer keys' => [Customer::class, false], 'string keys' => [Account::class, true]])->with(['cascade', 'set null']);
+
+    it('stops when retiring the other record in another way takes along a row that moved', function (Closure $make, string $relation) {
+        expectNothingWritten(Reconcile::merge(...$make()), CannotMerge::class, "the relation {$relation}", 'moved');
+    })->with([
+        'a listener of the soft delete' => [function () {
+            Customer::deleted(fn () => DB::table('orders')->delete());
+
+            return tap(storedCustomers(), fn (array $two) => $two[1]->orders()->create(['status' => 'a']));
+        }, 'orders'],
+        'a trigger on the mark column' => [function () {
+            DB::unprepared('create trigger lose_contacts after update of merged_into_id on vendors begin delete from vendor_contacts; end');
+
+            return tap(
+                twoVendors([], [], fn (Reconciliation $r) => $r->relation('contacts')->retire(Retire::Mark, 'merged_into_id')),
+                fn (array $two) => $two[1]->contacts()->create(['name' => 'Jan']),
+            );
+        }, 'contacts'],
+    ]);
+
+    it('lets the other record go when it is a related row of its own', function () {
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('referrals'));
+        $other->update(['referrer_id' => $other->id]);
+        $third = Member::create(['name' => 'c', 'referrer_id' => $other->id]);
+        $result = Reconcile::merge($keep, $other)->pick('referrer_id', Choice::Keep)->apply();
+        expect($result->moved['referrals'])->toBe([(string) $other->id, (string) $third->id])
+            ->and(Member::pluck('referrer_id', 'id')->all())->toBe([$keep->id => null, $third->id => $keep->id]);
+    });
+
     it('stops when a relation goes by a morph key without its type, next to the one with it', function (array $names) {
         Customer::resolveRelationUsing('untypedComments', fn (Customer $customer) => $customer->hasMany(Comment::class, 'commentable_id'));
         [$keep, $other] = storedCustomers(fn (Reconciliation $r) => $r->relation($names[0])->relation($names[1]));
