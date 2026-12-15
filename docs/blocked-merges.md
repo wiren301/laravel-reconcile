@@ -46,7 +46,7 @@ $settings->ignoreLink('addresses', 'customer_id');
 
 Copy the table name from the message. Sometimes it's in double quotes, and then those belong to it: `ignoreLink('"legacy_files"', 'customer_id')`.
 
-If no rows point at customer 2, the merge isn't blocked. You only see the table in `$preview->notes`.
+If no rows point at customer 2, the merge isn't blocked. You only get a [note](#notes-dont-block-a-merge).
 
 ## unique_clash
 
@@ -119,6 +119,15 @@ $merge = $merge->pick('email', Choice::Keep);
 **What to do.** Keep the field (`->pick('parent_id', Choice::Keep)`), or leave the row that would point at itself. The message says which of the two.
 
 Only a record that points at itself is found. A longer circle isn't, such as A under B and B under A.
+
+## Notes don't block a merge
+
+Some things are good to know but don't stop the merge. They are in `$preview->notes`. A note has the same properties as a conflict:
+
+| Kind | What it tells you |
+|---|---|
+| `rows_below` | Some rows stay on customer 2, and other rows hang under those. They stay behind too. See [Deeper levels](merging-models.md#deeper-levels). |
+| `empty_link` | A table you didn't name can point at a customer, but has no rows for customer 2. Nothing to do now. For another customer it can be an `unknown_link`. |
 
 ## Errors instead of a blocked preview
 

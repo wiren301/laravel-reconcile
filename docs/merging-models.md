@@ -4,6 +4,7 @@ This guide starts where [Your first merge](../README.md#your-first-merge) ends. 
 
 - [Name the relations](#name-the-relations)
 - [Rows that both records have](#rows-that-both-records-have)
+- [Deeper levels](#deeper-levels)
 - [Choose what the kept record takes](#choose-what-the-kept-record-takes)
 - [What happens to the other record](#what-happens-to-the-other-record)
 - [Leave columns out](#leave-columns-out)
@@ -90,6 +91,68 @@ Two things to know about `pairOn`:
 Say both customers have the tag `vip`, but with another `role` in the pivot table. The preview shows the difference in `$preview->paired`. The value of customer 1 stays. Taking the value of customer 2 isn't possible in release 1, and trying it throws `InvalidPick`.
 
 Pivot columns are only compared when the relation lists them with `withPivot('role')`.
+
+## Deeper levels
+
+An order has lines, and a line has serial numbers. Do you have to name those too? No. You only name the relations of the model you merge. What is below an order comes along with it:
+
+```text
+customer 2
+└── order 2            moves to customer 1
+    └── line 5         still points at order 2
+        └── serial 6   still points at line 5
+```
+
+Only order 2 is changed. The rest still hangs under it, so it all belongs to customer 1 now.
+
+### A row that stays keeps everything below it
+
+This happens with a pair, and with a row you choose to leave. Say both customers have the address Main 1, and three deliveries point at the address of customer 2. That address stays on customer 2, so its deliveries stay there too.
+
+The merge isn't blocked, but the preview has a note about it:
+
+```php
+foreach ($preview->notes as $note) {
+    echo $note->detail;
+}
+```
+
+```text
+Also staying behind: 3 in deliveries, soft-deleted ones included. They point through address_id at rows of the
+relation addresses that stay on App\Models\Customer 2 (row 2 of addresses). To bring them along, let those rows
+move, or merge each pair first.
+```
+
+The note counts the rows directly below. What is below those stays behind as well. As always, the package only finds links with a foreign key.
+
+### Merge from the bottom up
+
+To bring the deliveries along, merge the two addresses first, and then the two customers:
+
+```php
+DB::transaction(function () use ($address1, $address2, $customer1, $customer2) {
+    Reconcile::merge($address1, $address2)->apply();   // the deliveries move to address 1
+    Reconcile::merge($customer1, $customer2)->apply();
+});
+```
+
+`Address` needs its own setup for this, just like `Customer`:
+
+```php
+class Address extends Model
+{
+    use Reconcilable;
+
+    public function reconcile(Reconciliation $settings): Reconciliation
+    {
+        return $settings
+            ->relation('deliveries')
+            ->retire(Retire::Delete); // address 2 is empty now, so it can go
+    }
+
+    // ...
+}
+```
 
 ## Choose what the kept record takes
 

@@ -53,6 +53,7 @@ Check such fields in the preview.
 
 - **All rows are read into memory.** A plan reads every row of the relations you name, for both records. Keep that in mind for a relation with a very large number of rows.
 - **You can't change values inside a row that both records have.** You see the difference in the preview, but you can only leave or delete the row of customer 2. Trying something else throws `InvalidPick`.
+- **Pairs are not merged with each other.** If both customers have the same address, what hangs under the address of customer 2 stays there. The preview has a note about it. See [Deeper levels](merging-models.md#deeper-levels).
 - **The relation must use the primary key of the model**, and its table must be on the same database connection. Otherwise the merge is refused.
 - **A has-one or morph-one relation can have only one row per record**, and soft-deleted rows count too. With more rows, `diff()` and `merge()` throw `CannotDescribe`.
 

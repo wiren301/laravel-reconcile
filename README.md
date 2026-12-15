@@ -134,6 +134,8 @@ Name the relation, or leave them with ignoreLink('addresses', 'customer_id').
 
 If you call `apply()` anyway, it throws `MergeBlocked` and saves nothing. [When a merge is blocked](docs/blocked-merges.md) lists every reason and what to do about it.
 
+Also look at `$preview->notes`. Notes don't block the merge, but they can tell you that some rows stay behind.
+
 ## Only see the differences
 
 `diff()` compares two records, or two objects of the same class. It never saves anything:
@@ -166,7 +168,7 @@ The rest is in [Limits](docs/limits.md).
 
 | I want to… | Read |
 |---|---|
-| merge more relations, or let a user decide on a page | [Merging models](docs/merging-models.md) |
+| merge more relations or deeper levels, or let a user decide on a page | [Merging models](docs/merging-models.md) |
 | find out why a merge is blocked | [When a merge is blocked](docs/blocked-merges.md) |
 | compare or merge plain PHP objects | [Comparing objects](docs/comparing-objects.md) |
 | know when two values count as the same | [When two values are the same](docs/same-values.md) |
