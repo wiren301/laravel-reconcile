@@ -44,7 +44,7 @@ final readonly class LinkInspector
             if (! $isIgnored && $uncovered !== null && $count > 0) {
                 $conflicts[] = $this->unknownLink($link, $count, $this->types($uncovered, $covering), $other);
             } elseif (! $isIgnored && $covering === []) {
-                $notes[] = new Note($link['table'], $this->linkColumn($link, $other));
+                $notes[] = $this->emptyLink($link, $other);
             }
 
             if ($isDeleted && ($isIgnored || $covering !== [])) {
@@ -138,7 +138,7 @@ final readonly class LinkInspector
     }
 
     /**
-     * The one column a foreign key goes by in a note and in ignoreLink(): the one that holds the primary key, or else
+     * The one column a foreign key goes by in ignoreLink(): the one that holds the primary key, or else
      * its first.
      *
      * @param  ForeignKey  $link
@@ -275,6 +275,17 @@ final readonly class LinkInspector
         return new Conflict(ConflictKind::UnknownLink, $link['table'], $link['columns'], $count, sprintf(
             "Rows in %s that point at %s %s through %s: %d%s. No named relation covers them. Name the relation, or leave them with ignoreLink('%s', '%s').",
             $link['table'], $other::class, ModelDescriber::keyOf($other), implode(', ', $link['columns']), $count, $ofTypes, $link['table'], $this->linkColumn($link, $other),
+        ));
+    }
+
+    /**
+     * @param  ForeignKey  $link
+     */
+    private function emptyLink(array $link, Model $other): Note
+    {
+        return new Note(NoteKind::EmptyLink, $link['table'], $link['columns'], 0, sprintf(
+            "No rows in %s point at %s %s through %s. For a record that has them, name the relation, or leave them with ignoreLink('%s', '%s').",
+            $link['table'], $other::class, ModelDescriber::keyOf($other), implode(', ', $link['columns']), $link['table'], $this->linkColumn($link, $other),
         ));
     }
 

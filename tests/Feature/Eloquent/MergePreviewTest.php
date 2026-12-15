@@ -141,6 +141,7 @@ describe('preview', function () {
         $order = $other->orders()->create(['status' => 'open']);
         $keep->addresses()->create(['line_1' => 'Main 1', 'city' => 'x']);
         $other->addresses()->create(['line_1' => 'Main 1', 'city' => 'y']);
+        $none = fn (string $table): array => ['kind' => 'empty_link', 'table' => $table, 'columns' => ['customer_id'], 'count' => 0, 'detail' => "No rows in {$table} point at ".Customer::class." {$other->id} through customer_id. For a record that has them, name the relation, or leave them with ignoreLink('{$table}', 'customer_id')."];
         expect(json_decode(json_encode(Reconcile::merge($keep, $other)->preview()->toArray(), JSON_THROW_ON_ERROR), true))->toBe([
             'fields' => [
                 ['path' => 'name', 'kind' => 'changed', 'old' => 'a', 'new' => 'b'],
@@ -155,7 +156,7 @@ describe('preview', function () {
                 'changes' => [['path' => 'addresses[Main 1].city', 'kind' => 'changed', 'old' => 'x', 'new' => 'y']],
             ]]],
             'conflicts' => [],
-            'notes' => [['table' => 'invoices', 'column' => 'customer_id'], ['table' => 'profiles', 'column' => 'customer_id']],
+            'notes' => [$none('invoices'), $none('profiles')],
             'uniqueMoves' => [],
         ]);
     });

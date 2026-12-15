@@ -195,6 +195,10 @@ final readonly class ModelMerge
         $overlaps = $container->make(OverlapInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $stayingRows, $deletingRows);
         $uniques = $container->make(UniqueInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $taken);
 
+        // Notes stop nothing, so a merge doesn't look for these again while it holds its locks.
+        $below = $this->isLocking ? [] : $container->make(RowsBelowInspector::class)
+            ->inspect($this->keep, $this->other, $this->settings, [...$stayingRows, ...array_values(array_filter($deletingRows, fn (RelatedRow $row): bool => $row->isSoftDeleted()))]);
+
         $cleared = array_keys($uniques['moves']);
         $deletes = $container->make(DeletedRowInspector::class, $locking)->inspect($this->keep, $this->other, $this->settings, $movingRows, $deletingRows, $taken, $cleared);
 
@@ -205,7 +209,7 @@ final readonly class ModelMerge
             $staying,
             $paired,
             [...$links['conflicts'], ...$deletes, ...$trashed, ...$selfLinks, ...$overlaps, ...$uniques['conflicts'], ...$linkInspector->changedValues($this->keep, $this->other, $taken, $cleared)],
-            $links['notes'],
+            [...$below, ...$links['notes']],
             $uniques['moves'],
         );
     }

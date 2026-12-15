@@ -14,6 +14,8 @@ use Illuminate\Support\Arr;
  * Laravel can't name goes by the name the database has for it, in double quotes: one without the connection's prefix, or
  * with a dot or " as " in its name.
  *
+ * @phpstan-import-type Place from RelationLists
+ *
  * @phpstan-type ForeignKey array{table: string, columns: list<string>, foreign_columns: list<string>, on_update: string, on_delete: string}
  *
  * @internal
@@ -79,6 +81,21 @@ final class SchemaCache
         return $this->database->connection($connection)
             ->table($this->isQuoted($table) ? new ExactTable(...$this->locate($connection, $table)) : $table)
             ->useWritePdo();
+    }
+
+    /**
+     * Rows of a relation of a record, by the key they go by.
+     *
+     * @param  Place  $place
+     * @param  list<string>  $keys
+     */
+    public function relatedRows(Model $record, array $place, array $keys): QueryBuilder
+    {
+        $query = $this->rows($this->connectionName($record), $place['table'])
+            ->where($place['column'], '=', ModelDescriber::keyOf($record))
+            ->whereIn($place['rowKey'], $keys);
+
+        return $place['type'] === null ? $query : $query->where($place['type'], '=', $place['morphClass']);
     }
 
     public function isSameTable(string $connection, string $a, string $b): bool

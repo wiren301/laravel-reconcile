@@ -14,6 +14,7 @@ use IonDonos\Reconcile\Eloquent\Conflict;
 use IonDonos\Reconcile\Eloquent\ConflictKind;
 use IonDonos\Reconcile\Eloquent\MergePreview;
 use IonDonos\Reconcile\Eloquent\Note;
+use IonDonos\Reconcile\Eloquent\NoteKind;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Eloquent\Shared;
@@ -45,7 +46,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Priority;
  */
 function notesIn(MergePreview $preview): array
 {
-    return array_map(fn (Note $note): string => "{$note->table}.{$note->column}", $preview->notes);
+    return array_map(fn (Note $note): string => $note->table.'.'.implode(',', $note->columns), $preview->notes);
 }
 
 /**
@@ -80,7 +81,9 @@ function vendorFamily(Closure $configure): array
 describe('unknown links', function () {
     it('stops on a link with rows that no relation covers, and notes one without rows', function () {
         [$keep, $other] = [Customer::create(['name' => 'a']), Customer::create(['name' => 'b'])];
-        expect(Reconcile::merge($keep, $other)->preview()->notes)->toContainEqual(new Note('invoices', 'customer_id'));
+        $note = array_values(array_filter(Reconcile::merge($keep, $other)->preview()->notes, fn (Note $note): bool => $note->table === 'invoices'))[0];
+        expect([$note->kind, $note->columns, $note->count])->toBe([NoteKind::EmptyLink, ['customer_id'], 0])
+            ->and($note->detail)->toContain('No rows in invoices', Customer::class." {$other->id}", "ignoreLink('invoices', 'customer_id')");
         Invoice::create(['customer_id' => $other->id]);
         $preview = Reconcile::merge($keep, $other)->preview();
         expect($preview->isBlocked())->toBeTrue()
@@ -152,7 +155,7 @@ describe('unknown links', function () {
         Seat::create(['member_id' => $keep->id, 'region' => 'south']);
         // With a null in it the key points at nothing, whatever its other column holds.
         Seat::create(['member_id' => $other->id, 'region' => null]);
-        expect(notesIn(Reconcile::merge($keep, $other)->preview()))->toContain('member_seats.member_id');
+        expect(notesIn(Reconcile::merge($keep, $other)->preview()))->toContain('member_seats.region,member_id');
         Seat::create(['member_id' => $other->id, 'region' => 'north']);
         expect(conflictsIn(Reconcile::merge($keep, $other)->preview()))->toBe(['unknown_link member_seats(region,member_id) 1']);
     });
@@ -161,7 +164,7 @@ describe('unknown links', function () {
         [$keep, $other] = twoMembers($configure, ['region' => 'north'], ['region' => 'north']);
         Seat::create(['member_id' => $other->id, 'region' => 'north']);
         $preview = Reconcile::merge($keep, $other)->preview();
-        expect(conflictsIn($preview))->toBe([])->and(notesIn($preview))->not->toContain('member_seats.member_id');
+        expect(conflictsIn($preview))->toBe([])->and(notesIn($preview))->not->toContain('member_seats.region,member_id');
     })->with([
         'ignored' => [fn (Reconciliation $r) => $r->ignoreLink('member_seats', 'member_id')],
         'named' => [fn (Reconciliation $r) => $r->relation('seats')],
@@ -1560,10 +1563,10 @@ describe('a relation on another column', function () {
 describe('the preview', function () {
     it('turns conflicts and notes into plain arrays', function () {
         $conflict = new Conflict(ConflictKind::UniqueClash, 'addresses', ['customer_id', 'line_1'], 2, 'why');
-        $preview = new MergePreview(new ChangeSet([]), [], [], [], [], [$conflict], [new Note('invoices', 'customer_id')], ['email' => 'a@x.nl']);
+        $preview = new MergePreview(new ChangeSet([]), [], [], [], [], [$conflict], [new Note(NoteKind::EmptyLink, 'invoices', ['customer_id'], 0, 'none')], ['email' => 'a@x.nl']);
         expect(array_slice($preview->toArray(), -3))->toBe([
             'conflicts' => [['kind' => 'unique_clash', 'table' => 'addresses', 'columns' => ['customer_id', 'line_1'], 'count' => 2, 'detail' => 'why']],
-            'notes' => [['table' => 'invoices', 'column' => 'customer_id']],
+            'notes' => [['kind' => 'empty_link', 'table' => 'invoices', 'columns' => ['customer_id'], 'count' => 0, 'detail' => 'none']],
             'uniqueMoves' => ['email' => 'a@x.nl'],
         ]);
     });

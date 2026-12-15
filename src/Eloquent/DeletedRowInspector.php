@@ -23,8 +23,6 @@ final readonly class DeletedRowInspector
 {
     private const BATCH = 500;
 
-    private const NAMED_ROWS = 5;
-
     /**
      * @param  bool  $isLocking  inside a merge, where every row a check goes by has to be locked
      */
@@ -44,7 +42,7 @@ final readonly class DeletedRowInspector
         $deleting = array_values(array_filter($deleting, fn (RelatedRow $row): bool => ! $this->isRecord($row, $keep, $other)));
         $found = $this->find($keep, $other, $settings, $moving, $deleting);
         $circular = $this->sort($deleting, $found)['circular'];
-        $rows = $this->byRelation($deleting);
+        $rows = RelatedRow::byRelation($deleting);
 
         foreach ($found as ['relation' => $relation, 'link' => $link, 'counts' => $counts, 'isAfterMove' => $isAfterMove, 'inside' => $inside]) {
             $parents = array_column(array_filter($inside, fn (array $row): bool => isset($circular[$row['relation']][$row['key']])), 'parent');
@@ -71,7 +69,7 @@ final readonly class DeletedRowInspector
     {
         $conflicts = [];
 
-        foreach ($this->byRelation($deleting) as $relation => $rows) {
+        foreach (RelatedRow::byRelation($deleting) as $relation => $rows) {
             $place = RelationLists::place($other, $relation);
             $found = [];
 
@@ -88,7 +86,7 @@ final readonly class DeletedRowInspector
                 $shared = array_intersect_key($rows, array_filter(array_count_values($found), fn (int $count): bool => $count > 1)) ?: $rows;
                 $conflicts[] = new Conflict(ConflictKind::DeleteTakesOthers, $place['table'], [$place['rowKey']], count($found) - count($rows), sprintf(
                     'Deleting paired rows of the relation %s of %s %s (%s) also deletes other rows in %s, soft-deleted ones included, because the key of their model, %s, is not unique: %d. Pick leave for those rows of %s, or give the model a key that is unique.',
-                    $relation, $other::class, ModelDescriber::keyOf($other), $this->names($shared), $place['table'], $place['rowKey'], count($found) - count($rows), $relation,
+                    $relation, $other::class, ModelDescriber::keyOf($other), RelatedRow::names($shared), $place['table'], $place['rowKey'], count($found) - count($rows), $relation,
                 ));
             }
         }
@@ -127,7 +125,7 @@ final readonly class DeletedRowInspector
     {
         $connection = $this->schema->connectionName($other);
         $deleted = $this->deleted($deleting);
-        $moved = $this->byRelation($moving);
+        $moved = RelatedRow::byRelation($moving);
         $places = $deleted === [] ? [] : array_map(fn (RelationSettings $relation): array => RelationLists::place($other, $relation->name), $settings->relations());
         $found = [];
 
@@ -234,7 +232,7 @@ final readonly class DeletedRowInspector
      */
     private function rowsPointingAt(array $link, array $place, array $keys, array $holders, array $moved, Model $keep, Model $other): Builder
     {
-        $parents = $this->rows($place, $keys, $other)->select([$place['rowKey'].' as reconcile_key']);
+        $parents = $this->schema->relatedRows($other, $place, $keys)->select([$place['rowKey'].' as reconcile_key']);
 
         foreach ($link['foreign_columns'] as $position => $column) {
             $parents->addSelect(new ExactColumn($column, "reconcile_{$position}"));
@@ -289,7 +287,7 @@ final readonly class DeletedRowInspector
         foreach ($records as $values) {
             foreach (in_array(null, $values, true) ? [] : array_chunk(array_map(strval(...), array_keys($rows)), self::BATCH) as $keys) {
                 $place = RelationLists::place($other, $relation);
-                $query = $this->rows($place, $keys, $other);
+                $query = $this->schema->relatedRows($other, $place, $keys);
 
                 foreach ($values as $position => $value) {
                     $query->where(new ExactColumn($link['foreign_columns'][$position]), '=', StoredValue::exact($value));
@@ -305,21 +303,6 @@ final readonly class DeletedRowInspector
     }
 
     /**
-     * Rows of a relation of the other record.
-     *
-     * @param  Place  $place
-     * @param  list<string>  $keys
-     */
-    private function rows(array $place, array $keys, Model $other): Builder
-    {
-        $query = $this->schema->rows($this->schema->connectionName($other), $place['table'])
-            ->where($place['column'], '=', ModelDescriber::keyOf($other))
-            ->whereIn($place['rowKey'], $keys);
-
-        return $place['type'] === null ? $query : $query->where($place['type'], '=', $place['morphClass']);
-    }
-
-    /**
      * Puts rows before the ones they point at. What is left at the end points at each other in a circle.
      *
      * @param  list<RelatedRow>  $deleting
@@ -328,7 +311,7 @@ final readonly class DeletedRowInspector
      */
     private function sort(array $deleting, array $found): array
     {
-        $left = $this->byRelation($deleting);
+        $left = RelatedRow::byRelation($deleting);
         $steps = [];
 
         do {
@@ -367,22 +350,7 @@ final readonly class DeletedRowInspector
      */
     private function deleted(array $deleting): array
     {
-        return $this->byRelation(array_values(array_filter($deleting, fn (RelatedRow $row): bool => ! $row->isSoftDeleted())));
-    }
-
-    /**
-     * @param  list<RelatedRow>  $rows
-     * @return array<string, array<array-key, RelatedRow>> by stored key
-     */
-    private function byRelation(array $rows): array
-    {
-        $byRelation = [];
-
-        foreach ($rows as $row) {
-            $byRelation[$row->relation][$row->storedKey()] = $row;
-        }
-
-        return $byRelation;
+        return RelatedRow::byRelation(array_values(array_filter($deleting, fn (RelatedRow $row): bool => ! $row->isSoftDeleted())));
     }
 
     /**
@@ -400,18 +368,8 @@ final readonly class DeletedRowInspector
 
         return new Conflict($kind, $link['table'], $link['columns'], $count, sprintf(
             'Deleting paired rows of the relation %s of %s %s (%s) %s rows in %s, soft-deleted ones included, that point at them%s through %s: %d. Pick leave for those rows of %s, or let the rows in %s point at something else first.',
-            $relation, $other::class, ModelDescriber::keyOf($other), $this->names($rows),
+            $relation, $other::class, ModelDescriber::keyOf($other), RelatedRow::names($rows),
             $effect, $link['table'], $isAfterMove ? ' (some only once the merge has moved them)' : '', $columns, $count, $relation, $link['table'],
         ));
-    }
-
-    /**
-     * @param  array<array-key, RelatedRow>  $rows
-     */
-    private function names(array $rows): string
-    {
-        $names = array_map(fn (RelatedRow $row): string => $row->name(), array_slice($rows, 0, self::NAMED_ROWS));
-
-        return implode(', ', $names).(count($rows) > self::NAMED_ROWS ? ' and more' : '');
     }
 }

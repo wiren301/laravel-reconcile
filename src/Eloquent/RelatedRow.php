@@ -18,6 +18,8 @@ use IonDonos\Reconcile\Exceptions\CannotDescribe;
  */
 final readonly class RelatedRow
 {
+    private const NAMED = 5;
+
     /**
      * @param  Snapshot|null  $kept  null when the row doesn't pair
      */
@@ -95,6 +97,33 @@ final readonly class RelatedRow
         }
 
         return $keyed;
+    }
+
+    /**
+     * @param  list<self>  $rows
+     * @return array<string, array<array-key, self>> by stored key
+     */
+    public static function byRelation(array $rows): array
+    {
+        $byRelation = [];
+
+        foreach ($rows as $row) {
+            $byRelation[$row->relation][$row->storedKey()] = $row;
+        }
+
+        return $byRelation;
+    }
+
+    /**
+     * The first few rows, for a message.
+     *
+     * @param  array<array-key, self>  $rows
+     */
+    public static function names(array $rows): string
+    {
+        $names = array_map(fn (self $row): string => $row->name(), array_slice($rows, 0, self::NAMED));
+
+        return implode(', ', $names).(count($rows) > self::NAMED ? ' and more' : '');
     }
 
     /**
