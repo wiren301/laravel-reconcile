@@ -154,12 +154,47 @@ final readonly class ModelMergeWriter
     private function writers(MergeWork $work): array
     {
         $relations = $work->settings->relations();
-        // The first of two relations over the same link moves the rows, so the one that asks to save each goes first.
-        uasort($relations, fn (RelationSettings $a, RelationSettings $b): int => $b->rowByRow <=> $a->rowByRow);
-
-        return array_map(fn (RelationSettings $relation): RelatedRowWriter => new RelatedRowWriter(
+        $writers = array_map(fn (RelationSettings $relation): RelatedRowWriter => new RelatedRowWriter(
             $this->reader, $work->other, $work->otherKey, $work->keepKey, $relation->name,
         ), $relations);
+
+        // A relation that gives rows another key goes last, because the others find them by the key they had. And the first
+        // of two relations over the same link moves the rows, so the one that asks to save each goes before the other.
+        $rank = fn (string $name): array => [
+            array_filter($writers, fn (RelatedRowWriter $writer): bool => $this->linksByKeyOf($writer, $writers[$name], $work->other)) !== [],
+            ! $relations[$name]->rowByRow,
+        ];
+        uksort($writers, fn (string $a, string $b): int => $rank($a) <=> $rank($b));
+
+        return $writers;
+    }
+
+    /**
+     * The keys that rows of a relation have once everything moved. A row can move by a link that is its key, whether or not
+     * this relation moves it.
+     *
+     * @param  array<string, RelatedRowWriter>  $writers
+     * @param  list<string>  $keys
+     * @return list<string>
+     */
+    private function keysAfter(MergeWork $work, array $writers, RelatedRowWriter $writer, array $keys): array
+    {
+        foreach ($writers as $name => $link) {
+            if ($work->moving[$name] !== [] && $this->linksByKeyOf($writer, $link, $work->other)) {
+                return array_map(fn (string $key): string => $key === (string) $work->otherKey ? (string) $work->keepKey : $key, $keys);
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * Whether a relation links by the column that the rows of another one go by, so that a row it moves gets another key.
+     */
+    private function linksByKeyOf(RelatedRowWriter $writer, RelatedRowWriter $link, Model $record): bool
+    {
+        return $link->place['column'] === $writer->place['rowKey']
+            && $this->schema->isSameTable($this->schema->connectionName($record), $link->place['table'], $writer->place['table']);
     }
 
     /**
@@ -167,14 +202,14 @@ final readonly class ModelMergeWriter
      */
     private function writeRows(MergeWork $work, array $writers): void
     {
-        $earlier = $deleted = [];
+        $done = $deleted = [];
 
         foreach ($writers as $name => $writer) {
-            if (! $this->isMoved($writer, $earlier, $work->other)) {
+            if (! $this->isMoved($writer, $done, $work->other)) {
                 $writer->move($work->moving[$name], $work->staying[$name] === [] && $work->deleting[$name] === [], $work->settings->relations()[$name]->rowByRow);
             }
 
-            $earlier[$name] = $writer;
+            $done[$name] = $writer;
         }
 
         foreach ($work->deleteSteps as $step) {
@@ -193,7 +228,7 @@ final readonly class ModelMergeWriter
         }
 
         foreach ($writers as $name => $writer) {
-            $writer->expectNoOther(array_column($work->staying[$name], 'key'), $work->deleting[$name]);
+            $writer->expectNoOther($this->keysAfter($work, $writers, $writer, array_column($work->staying[$name], 'key')), $work->deleting[$name]);
         }
     }
 
@@ -241,7 +276,7 @@ final readonly class ModelMergeWriter
         $counts = [];
 
         foreach ($writers as $name => $writer) {
-            $counts[$name] = $writer->countKept($work->moving[$name]);
+            $counts[$name] = $writer->countKept($this->keysAfter($work, $writers, $writer, $work->moving[$name]));
         }
 
         return $counts;
@@ -259,7 +294,7 @@ final readonly class ModelMergeWriter
         foreach ($this->countMoving($work, $writers) as $name => $count) {
             $gone = $this->isDeletedRow($work, $writers[$name], $work->moving[$name]) ? 1 : 0;
 
-            if ($count !== $before[$name] + count($work->moving[$name]) - $gone) {
+            if ($count < $before[$name] + count($work->moving[$name]) - $gone) {
                 throw CannotMerge::movedAway($work->other::class, $work->keepKey, $work->otherKey, $name);
             }
         }

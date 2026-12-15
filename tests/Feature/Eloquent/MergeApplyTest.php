@@ -318,6 +318,40 @@ function customersWithPrefs(string $key, array $keep, array $other, bool $rowByR
 }
 
 /**
+ * Two customers, where the other one has passport 2 and holds it and passport 3 as well. A passport goes by its customer.
+ *
+ * @param  list<string>  $names
+ * @return array{Customer, Customer, Customer}
+ */
+function customersWithPassports(array $names, bool $rowByRow, Retire $retire): array
+{
+    Schema::create('passports', function (Blueprint $table) {
+        $table->foreignId('customer_id')->primary()->constrained();
+        $table->foreignId('holder_id')->nullable()->constrained('customers');
+    });
+    $passport = new class extends Model
+    {
+        public $incrementing = false;
+
+        public $timestamps = false;
+
+        protected $table = 'passports';
+
+        protected $primaryKey = 'customer_id';
+    };
+    Customer::resolveRelationUsing('passport', fn (Customer $customer) => $customer->hasOne($passport::class, 'customer_id'));
+    Customer::resolveRelationUsing('held', fn (Customer $customer) => $customer->hasMany($passport::class, 'holder_id'));
+    [$keep, $other] = storedCustomers(function (Reconciliation $r) use ($names, $rowByRow, $retire): void {
+        $r->retire($retire);
+        array_map(fn (string $name) => $r->relation($name, rowByRow: $rowByRow), $names);
+    });
+    $third = Customer::create(['name' => 'c']);
+    DB::table('passports')->insert([['customer_id' => $other->id, 'holder_id' => $other->id], ['customer_id' => $third->id, 'holder_id' => $other->id]]);
+
+    return [$keep, $other, $third];
+}
+
+/**
  * A relation over the own table, whose model goes by another column than the record does.
  */
 function referralsBy(string $column): void
@@ -1747,11 +1781,72 @@ describe('related rows whose key is not unique', function () {
         expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation prefs');
     });
 
+    it('goes on when a listener gives the kept record another one', function (string $key) {
+        [$keep, $other] = customersWithPrefs($key, ['0'], ['1'], false);
+        Customer::deleted(fn () => DB::table('prefs')->insert(['customer_id' => $keep->id, 'name' => 'x', 'label' => 'new']));
+        Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('prefs')->where('customer_id', $keep->id)->pluck('label')->all())->toBe(['0', '1', 'new']);
+    })->with(['a key of their own' => ['name'], 'the link itself' => ['customer_id']]);
+
+    it('counts each of them once, however many there are', function () {
+        [$keep, $other] = customersWithPrefs('name', [], array_map(strval(...), range(1, 501)), false);
+        Customer::deleted(fn () => DB::table('prefs')->where('label', '1')->delete());
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation prefs', 'moved');
+    });
+
     it('stops when one that moved is gone, whatever the kept record had', function (string $key, bool $rowByRow) {
         [$keep, $other] = customersWithPrefs($key, ['0'], ['1', '2'], $rowByRow);
         Customer::deleted(fn () => DB::table('prefs')->where('label', '1')->delete());
         expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation prefs', 'moved');
     })->with(['a key of their own' => ['name'], 'the link itself' => ['customer_id']])->with(['in bulk' => [false], 'row by row' => [true]]);
+});
+
+describe('rows that get another key because a second relation links by it', function () {
+    it('moves them', function (array $names, bool $rowByRow, Retire $retire) {
+        [$keep, $other, $third] = customersWithPassports($names, $rowByRow, $retire);
+        $result = Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('passports')->orderBy('customer_id')->pluck('holder_id', 'customer_id')->all())->toBe([$keep->id => $keep->id, $third->id => $keep->id])
+            ->and($result->moved)->toEqual(['passport' => [(string) $other->id], 'held' => [(string) $other->id, (string) $third->id]]);
+    })->with([
+        'that one is named first' => [['passport', 'held']],
+        'that one is named last' => [['held', 'passport']],
+    ])->with(['in bulk' => [false], 'row by row' => [true]])->with([Retire::SoftDelete, Retire::Delete]);
+
+    it('moves them when another row stays', function (array $names, bool $rowByRow) {
+        [$keep, $other, $third] = customersWithPassports($names, $rowByRow, Retire::SoftDelete);
+        Reconcile::merge($keep, $other)->pick("held[{$third->id}]", Choice::Leave)->apply();
+        expect(DB::table('passports')->orderBy('customer_id')->pluck('holder_id', 'customer_id')->all())->toBe([$keep->id => $keep->id, $third->id => $other->id]);
+    })->with([
+        'that one is named first' => [['passport', 'held']],
+        'that one is named last' => [['held', 'passport']],
+    ])->with(['in bulk' => [false], 'row by row' => [true]]);
+
+    it('moves a row by the one link and leaves it by the other', function (array $names, bool $rowByRow, bool $isPassportMoving) {
+        [$keep, $other, $third] = customersWithPassports($names, $rowByRow, Retire::SoftDelete);
+        Reconcile::merge($keep, $other)->pick(...$isPassportMoving ? ["held[{$other->id}]", Choice::Leave] : ['passport', Choice::Keep])->apply();
+        expect(DB::table('passports')->orderBy('customer_id')->pluck('holder_id', 'customer_id')->all())
+            ->toBe($isPassportMoving ? [$keep->id => $other->id, $third->id => $keep->id] : [$other->id => $keep->id, $third->id => $keep->id]);
+    })->with([
+        'that one is named first' => [['passport', 'held']],
+        'that one is named last' => [['held', 'passport']],
+    ])->with(['in bulk' => [false], 'row by row' => [true]])->with(['it gets another key' => [true], 'it keeps its key' => [false]]);
+
+    it('lets them keep it when only another table links by a column of that name', function () {
+        [$keep, $other, $third] = customersWithPassports(['held'], false, Retire::SoftDelete);
+        Customer::$configure = fn (Reconciliation $r) => $r->relation('orders')->relation('held')->ignoreLink('passports', 'customer_id');
+        $other->orders()->create(['status' => 'x']);
+        Reconcile::merge($keep, $other)->apply();
+        expect(DB::table('passports')->orderBy('customer_id')->pluck('holder_id', 'customer_id')->all())->toBe([$other->id => $keep->id, $third->id => $keep->id]);
+    });
+
+    it('stops when one that moved is gone', function (array $names) {
+        [$keep, $other] = customersWithPassports($names, false, Retire::SoftDelete);
+        Customer::deleted(fn () => DB::table('passports')->where('customer_id', $keep->id)->update(['holder_id' => null]));
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation held', 'moved');
+    })->with([
+        'that one is named first' => [['passport', 'held']],
+        'that one is named last' => [['held', 'passport']],
+    ]);
 });
 
 describe('rows of the own table that go by another column, with a full delete', function () {
@@ -1774,13 +1869,14 @@ describe('rows of the own table that go by another column, with a full delete', 
         expect(Member::pluck('referrer_id', 'id')->all())->toBe([$keep->id => null, $third->id => $keep->id]);
     })->with(['and it is a row of nobody' => [false], 'and it is a row of the kept record' => [true]]);
 
-    it('stops when a row that moved and looks like it is gone', function (string $column, bool $isItsOwn) {
+    it('stops when a row that moved and looks like it is gone', function (string $column, ?string $referrer) {
         referralsBy($column);
-        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('referralsByColumn', ['name'])->ignore('code')->ignore('region'), [], ['code' => 'B', 'region' => 'north']);
-        $other->update(['referrer_id' => $isItsOwn ? $other->id : $keep->id]);
+        [$keep, $other] = twoMembers(fn (Reconciliation $r) => $r->retire(Retire::Delete)->relation('referralsByColumn', ['name'])->ignore('code')->ignore('region')->ignore('referrer_id'), [], ['code' => 'B', 'region' => 'north']);
+        $other->update(['referrer_id' => ['keep' => $keep->id, 'other' => $other->id][$referrer] ?? null]);
         // Its code reads as the id of the other record.
         $third = Member::create(['name' => 'c', 'code' => (string) $other->id, 'region' => 'north', 'referrer_id' => $other->id]);
         Member::deleted(fn () => DB::table('members')->where('id', $third->id)->update(['referrer_id' => null]));
-        expectNothingWritten(Reconcile::merge($keep, $other)->pick('referrer_id', Choice::Keep), CannotMerge::class, 'the relation referralsByColumn', 'moved');
-    })->with(['by its code' => ['code', false], 'by a region that they share' => ['region', false], 'the other record being one too' => ['region', true]]);
+        expectNothingWritten(Reconcile::merge($keep, $other), CannotMerge::class, 'the relation referralsByColumn', 'moved');
+    })->with(['by its code' => ['code'], 'by a region that they share' => ['region']])
+        ->with(['the other record is a row of nobody' => [null], 'it is one of the kept record' => ['keep'], 'it is one of its own' => ['other']]);
 });
