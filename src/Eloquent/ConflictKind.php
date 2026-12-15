@@ -15,4 +15,5 @@ enum ConflictKind: string
     case DeleteCascades = 'delete_cascades';
     case DeleteBlocked = 'delete_blocked';
     case DeleteNullifies = 'delete_nullifies';
+    case DeleteTakesOthers = 'delete_takes_others';
 }

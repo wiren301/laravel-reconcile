@@ -39,12 +39,12 @@ final readonly class DeletedRowInspector
      */
     public function inspect(Model $keep, Model $other, Reconciliation $settings, array $moving, array $deleting, array $taken, array $cleared): array
     {
+        $conflicts = $this->sharedKeys($other, $deleting);
         // Deleting one of the two records as a related row is a conflict of its own, with the same way out.
         $deleting = array_values(array_filter($deleting, fn (RelatedRow $row): bool => ! $this->isRecord($row, $keep, $other)));
         $found = $this->find($keep, $other, $settings, $moving, $deleting);
         $circular = $this->sort($deleting, $found)['circular'];
         $rows = $this->byRelation($deleting);
-        $conflicts = [];
 
         foreach ($found as ['relation' => $relation, 'link' => $link, 'counts' => $counts, 'isAfterMove' => $isAfterMove, 'inside' => $inside]) {
             $parents = array_column(array_filter($inside, fn (array $row): bool => isset($circular[$row['relation']][$row['key']])), 'parent');
@@ -55,6 +55,41 @@ final readonly class DeletedRowInspector
 
             if ($counts !== []) {
                 $conflicts[] = $this->conflict($relation, $link, array_sum($counts), $isAfterMove, array_values(array_intersect_key($rows[$relation], $counts)), $other);
+            }
+        }
+
+        return $conflicts;
+    }
+
+    /**
+     * Other rows with the key of a deleted one. A model is deleted by its key alone, so they would go along.
+     *
+     * @param  list<RelatedRow>  $deleting
+     * @return list<Conflict>
+     */
+    private function sharedKeys(Model $other, array $deleting): array
+    {
+        $conflicts = [];
+
+        foreach ($this->byRelation($deleting) as $relation => $rows) {
+            $place = RelationLists::place($other, $relation);
+            $found = [];
+
+            foreach ($place['isPivot'] ? [] : array_chunk(array_map(strval(...), array_keys($rows)), self::BATCH) as $keys) {
+                $query = $this->schema->rows($this->schema->connectionName($other), $place['table'])->whereIn($place['rowKey'], $keys);
+
+                foreach (($this->isLocking ? $query->lockForUpdate() : $query)->pluck($place['rowKey']) as $key) {
+                    $found[] = RelatedRow::text($key);
+                }
+            }
+
+            if (count($found) > count($rows)) {
+                // None is found twice when the database takes two spellings for the same key.
+                $shared = array_intersect_key($rows, array_filter(array_count_values($found), fn (int $count): bool => $count > 1)) ?: $rows;
+                $conflicts[] = new Conflict(ConflictKind::DeleteTakesOthers, $place['table'], [$place['rowKey']], count($found) - count($rows), sprintf(
+                    'Deleting paired rows of the relation %s of %s %s (%s) also deletes other rows in %s, soft-deleted ones included, because the key of their model, %s, is not unique: %d. Pick leave for those rows of %s, or give the model a key that is unique.',
+                    $relation, $other::class, ModelDescriber::keyOf($other), $this->names($shared), $place['table'], $place['rowKey'], count($found) - count($rows), $relation,
+                ));
             }
         }
 
@@ -362,12 +397,21 @@ final readonly class DeletedRowInspector
             'set null' => [ConflictKind::DeleteNullifies, sprintf('also empties %s on', $columns)],
             default => [ConflictKind::DeleteBlocked, sprintf('is not possible (on delete %s) because of', $link['on_delete'])],
         };
-        $names = array_map(fn (RelatedRow $row): string => $row->name(), array_slice($rows, 0, self::NAMED_ROWS));
 
         return new Conflict($kind, $link['table'], $link['columns'], $count, sprintf(
-            'Deleting paired rows of the relation %s of %s %s (%s%s) %s rows in %s, soft-deleted ones included, that point at them%s through %s: %d. Pick leave for those rows of %s, or let the rows in %s point at something else first.',
-            $relation, $other::class, ModelDescriber::keyOf($other), implode(', ', $names), count($rows) > self::NAMED_ROWS ? ' and more' : '',
+            'Deleting paired rows of the relation %s of %s %s (%s) %s rows in %s, soft-deleted ones included, that point at them%s through %s: %d. Pick leave for those rows of %s, or let the rows in %s point at something else first.',
+            $relation, $other::class, ModelDescriber::keyOf($other), $this->names($rows),
             $effect, $link['table'], $isAfterMove ? ' (some only once the merge has moved them)' : '', $columns, $count, $relation, $link['table'],
         ));
+    }
+
+    /**
+     * @param  array<array-key, RelatedRow>  $rows
+     */
+    private function names(array $rows): string
+    {
+        $names = array_map(fn (RelatedRow $row): string => $row->name(), array_slice($rows, 0, self::NAMED_ROWS));
+
+        return implode(', ', $names).(count($rows) > self::NAMED_ROWS ? ' and more' : '');
     }
 }

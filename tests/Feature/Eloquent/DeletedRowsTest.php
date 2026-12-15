@@ -1,5 +1,7 @@
 <?php
 
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -37,6 +39,58 @@ function sharedAddresses(string $onDelete = 'cascade', ?Closure $configure = nul
 function pointAtAddresses(string $table, string $onDelete, string $column = 'address_id'): void
 {
     Schema::table($table, fn (Blueprint $blueprint) => $blueprint->foreignId($column)->nullable()->constrained('addresses')->onDelete($onDelete));
+}
+
+/**
+ * Three customers, of whom the first two have a pair of prefs. Nothing makes the key of a pref unique.
+ *
+ * @param  list<array{int, string, string}>  $prefs  whose it is, its name, which is the key, and the label that they pair on
+ * @return array{Customer, Customer}
+ */
+function customersWithSharedKeys(array $prefs, bool $isSoft = false): array
+{
+    Schema::create('prefs', function (Blueprint $table) {
+        $table->foreignId('customer_id')->constrained();
+        $table->string('name')->collation('nocase');
+        $table->string('label');
+        $table->softDeletes();
+    });
+    $hard = new class extends Model
+    {
+        public $incrementing = false;
+
+        public $timestamps = false;
+
+        protected $table = 'prefs';
+
+        protected $primaryKey = 'name';
+
+        protected $keyType = 'string';
+    };
+    $soft = new class extends Model
+    {
+        use SoftDeletes;
+
+        public $incrementing = false;
+
+        public $timestamps = false;
+
+        protected $table = 'prefs';
+
+        protected $primaryKey = 'name';
+
+        protected $keyType = 'string';
+    };
+    $class = $isSoft ? $soft::class : $hard::class;
+    Customer::resolveRelationUsing('prefs', fn (Customer $customer) => $customer->hasMany($class, 'customer_id'));
+    Customer::$configure = fn (Reconciliation $r) => $r->relation('prefs', ['label'], Shared::Delete);
+    $customers = array_map(fn (string $name): Customer => Customer::create(['name' => $name]), ['a', 'b', 'c']);
+
+    foreach ($prefs as [$whose, $name, $label]) {
+        DB::table('prefs')->insert(['customer_id' => $customers[$whose]->id, 'name' => $name, 'label' => $label]);
+    }
+
+    return [$customers[0], $customers[1]];
 }
 
 dataset('on delete', [
@@ -554,4 +608,38 @@ it('locks the rows it counts', function () {
         ->and(preg_grep('/"orders".*"addresses"/', $selects))->not->toBe([])->and(preg_grep('/"comments".*"addresses"/', $selects))->not->toBe([])
         ->and(preg_grep('/"customers".*"addresses"/', $selects))->not->toBe([])
         ->and(substr_count(implode(' ', preg_grep('/"orders".*"addresses"/', $selects)), 'for update'))->toBe(2 * count(preg_grep('/"orders".*"addresses"/', $selects)));
+});
+
+describe('a paired row whose key is not unique', function () {
+    it('stops the merge when deleting it would delete other rows', function (array $prefs, int $count, bool $isSoft) {
+        [$keep, $other] = customersWithSharedKeys([[1, 'x', 'paired'], ...$prefs], $isSoft);
+        $merge = Reconcile::merge($keep, $other);
+        expect(conflictsIn($merge->preview()))->toBe(["delete_takes_others prefs(name) {$count}"]);
+        expectNothingWritten($merge, MergeBlocked::class, 'the relation prefs', Customer::class." {$other->id}", 'row x of prefs', 'name', 'Pick leave');
+    })->with([
+        'one of the kept record' => [[[0, 'x', 'paired']], 1],
+        'one of a third record' => [[[0, 'k', 'paired'], [2, 'x', 'paired']], 1],
+        'one of each' => [[[0, 'x', 'paired'], [2, 'x', 'paired']], 2],
+        'one that moves' => [[[0, 'k', 'paired'], [1, 'x', 'moves']], 1],
+        'one that is paired as well' => [[[0, 'k', 'paired'], [0, 'l', 'also paired'], [1, 'x', 'also paired']], 1],
+        'one that the database takes for the same' => [[[0, 'X', 'paired']], 1],
+    ])->with(['for good' => [false], 'softly' => [true]]);
+
+    it('names only the rows that it is about', function () {
+        [$keep, $other] = customersWithSharedKeys([[0, 'k', '1'], [0, 'x', '2'], [1, 'fine', '1'], [1, 'x', '2']]);
+        expect(Reconcile::merge($keep, $other)->preview()->conflicts[0]->detail)->toContain('row x of prefs')->not->toContain('row fine of prefs');
+    });
+
+    it('merges when the row is left', function () {
+        [$keep, $other] = customersWithSharedKeys([[0, 'x', 'paired'], [1, 'x', 'paired'], [2, 'x', 'paired']]);
+        $result = Reconcile::merge($keep, $other)->pick('prefs[paired]', Choice::Leave)->apply();
+        expect(DB::table('prefs')->count())->toBe(3)->and($result->deleted)->toBe(['prefs' => []]);
+    });
+
+    it('stops when another row gets the key after the plan was made', function () {
+        [$keep, $other] = customersWithSharedKeys([[0, 'k', 'paired'], [1, 'x', 'paired']]);
+        $merge = Reconcile::merge($keep, $other);
+        DB::table('prefs')->insert(['customer_id' => $keep->id + 2, 'name' => 'x', 'label' => 'new']);
+        expectNothingWritten($merge, MergeBlocked::class, 'the relation prefs');
+    });
 });
