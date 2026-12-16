@@ -12,8 +12,7 @@ use phpDocumentor\Reflection\Types\Compound;
 use phpDocumentor\Reflection\Types\ContextFactory;
 use phpDocumentor\Reflection\Types\Integer;
 use phpDocumentor\Reflection\Types\Null_;
-use ReflectionMethod;
-use ReflectionParameter;
+use ReflectionClass;
 use ReflectionProperty;
 
 /** @internal */
@@ -23,9 +22,11 @@ final class DocTypes
     private const TYPE_WORDS = ['number', 'empty', 'noreturn', '__stringandstringable'];
 
     /**
-     * The documented type of a promoted parameter: `@var` on it, else `@param` on the constructor.
+     * The documented type of a property: `@var` on it, else `@param` on the constructor.
+     *
+     * @param  ReflectionClass<object>  $class
      */
-    public function documented(ReflectionParameter $parameter, ReflectionProperty $property, ReflectionMethod $constructor): ?Type
+    public function documented(ReflectionProperty $property, ReflectionClass $class): ?Type
     {
         $factory = DocBlockFactory::createInstance();
         $comment = $property->getDocComment();
@@ -34,22 +35,23 @@ final class DocTypes
             $context = (new ContextFactory)->createFromReflector($property->getDeclaringClass());
 
             foreach ($factory->create($comment, $context)->getTagsByName('var') as $tag) {
-                if ($tag instanceof Var_ && (in_array($tag->getVariableName(), [null, ''], true) || $tag->getVariableName() === $parameter->getName())) {
+                if ($tag instanceof Var_ && (in_array($tag->getVariableName(), [null, ''], true) || $tag->getVariableName() === $property->getName())) {
                     return $tag->getType();
                 }
             }
         }
 
-        $comment = $constructor->getDocComment();
+        $constructor = $class->getConstructor();
+        $comment = $constructor?->getDocComment() ?? false;
 
-        if ($comment === false) {
+        if ($constructor === null || $comment === false) {
             return null;
         }
 
         $context = (new ContextFactory)->createFromReflector($constructor->getDeclaringClass());
 
         foreach ($factory->create($comment, $context)->getTagsByName('param') as $tag) {
-            if ($tag instanceof Param && $tag->getVariableName() === $parameter->getName()) {
+            if ($tag instanceof Param && $tag->getVariableName() === $property->getName()) {
                 return $tag->getType();
             }
         }
@@ -81,12 +83,15 @@ final class DocTypes
     }
 
     /**
-     * Whether a name in the doc comment of a promoted property stands for something else than a class: a template or an
-     * alias that is declared there, or a word of PHPStan's.
+     * Whether a name in the doc comment of a property stands for something else than a class: a template or an alias
+     * that is declared there, or a word of PHPStan's.
+     *
+     * @param  ReflectionClass<object>  $class
      */
-    public function isOtherType(string $name, ReflectionMethod $constructor): bool
+    public function isOtherType(string $name, ReflectionClass $class): bool
     {
-        $class = $constructor->getDeclaringClass();
+        $constructor = $class->getConstructor();
+        $class = $constructor?->getDeclaringClass() ?? $class;
         $namespace = $class->inNamespace() ? $class->getNamespaceName().'\\' : '';
 
         // Such a name has no namespace, so it was read as a class next to this one.
@@ -94,7 +99,7 @@ final class DocTypes
             return false;
         }
 
-        $docs = $class->getDocComment()."\n".$constructor->getDocComment();
+        $docs = $class->getDocComment()."\n".$constructor?->getDocComment();
         preg_match_all('/@(?:(?:phpstan-|psalm-)?template(?:-covariant|-contravariant)?|(?:phpstan|psalm)-type)\s+([\w\x80-\xff]+)/', $docs, $declared);
         preg_match_all('/@(?:phpstan|psalm)-import-type\s+([\w\x80-\xff]+)(?:\s+from\s+\S+\s+as\s+([\w\x80-\xff]+))?/', $docs, $imported, PREG_SET_ORDER);
         $names = [...self::TYPE_WORDS, ...$declared[1], ...array_map(fn (array $type): string => $type[2] ?? $type[1], $imported)];

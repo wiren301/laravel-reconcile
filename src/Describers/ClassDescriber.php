@@ -5,7 +5,6 @@ namespace IonDonos\Reconcile\Describers;
 use BackedEnum;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Collection;
 use IonDonos\Reconcile\Attributes\Key;
 use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\ChangeKind;
@@ -24,10 +23,6 @@ use phpDocumentor\Reflection\Types\Integer;
 use phpDocumentor\Reflection\Types\Object_;
 use phpDocumentor\Reflection\Types\String_;
 use ReflectionClass;
-use ReflectionMethod;
-use ReflectionNamedType;
-use ReflectionParameter;
-use ReflectionProperty;
 
 /** @internal */
 final class ClassDescriber implements Describer, Rebuilds
@@ -40,9 +35,12 @@ final class ClassDescriber implements Describer, Rebuilds
 
     private readonly DocTypes $docTypes;
 
+    private readonly ObjectBuilder $builder;
+
     public function __construct(private readonly Sameness $sameness = new Sameness)
     {
         $this->docTypes = new DocTypes;
+        $this->builder = new ObjectBuilder;
     }
 
     public function supports(object|string $subject): bool
@@ -68,12 +66,12 @@ final class ClassDescriber implements Describer, Rebuilds
             throw CannotDescribe::class($class, $reflection->isEnum() ? 'an enum is a value, not a record' : 'an abstract class cannot be rebuilt');
         }
 
-        $constructor = $reflection->getConstructor();
-        $this->guardPublicProperties($reflection, $constructor);
+        $reader = $this->readerFor($class);
+        $properties = $reader->properties($reflection);
 
-        if (! $this->hasPromotedProperty($constructor)) {
+        if ($properties === []) {
             // A describer is only asked for the objects that are compared, not for what they hold.
-            throw CannotDescribe::class($class, sprintf('it has no promoted constructor property to compare. Give it at least one, or register a describer for %s', $this->describing[0] ?? 'it'));
+            throw CannotDescribe::class($class, sprintf('it has no %s to compare. Give it at least one, or register a describer for %s', $reader->needs(), $this->describing[0] ?? 'it'));
         }
 
         $fields = [];
@@ -82,11 +80,12 @@ final class ClassDescriber implements Describer, Rebuilds
         $this->describing[] = $class;
 
         try {
-            foreach ($constructor?->getParameters() ?? [] as $parameter) {
-                $fields[] = $this->field($reflection, $parameter);
+            foreach ($properties as $property) {
+                $fields[] = $field = $this->field($reflection, $property);
 
-                if ($parameter->getAttributes(Key::class) !== []) {
-                    $key[] = $parameter->getName();
+                if ($property->property->getAttributes(Key::class) !== []) {
+                    $this->guardKey($class, $field);
+                    $key[] = $field->name;
                 }
             }
         } finally {
@@ -106,84 +105,29 @@ final class ClassDescriber implements Describer, Rebuilds
         return $this->build($plan->keep, $plan->other, $plan->taken()->all(), 0);
     }
 
-    /**
-     * @param  ReflectionClass<object>  $class
-     */
-    private function guardPublicProperties(ReflectionClass $class, ?ReflectionMethod $constructor): void
+    private function readerFor(string $class): PropertyReader
     {
-        $promoted = [];
-
-        foreach ($constructor?->getParameters() ?? [] as $parameter) {
-            if ($parameter->isPromoted()) {
-                $promoted[] = $parameter->getName();
-            }
-        }
-
-        foreach ($class->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
-            if (! $property->isStatic() && ! in_array($property->getName(), $promoted, true)) {
-                throw CannotDescribe::field($class->getName(), $property->getName(), 'it is a public property that is not a promoted constructor property');
-            }
-        }
-    }
-
-    private function hasPromotedProperty(?ReflectionMethod $constructor): bool
-    {
-        foreach ($constructor?->getParameters() ?? [] as $parameter) {
-            if ($parameter->isPromoted()) {
-                return true;
-            }
-        }
-
-        return false;
+        return new PlainProperties($this->docTypes);
     }
 
     /**
      * @param  ReflectionClass<object>  $class
      */
-    private function field(ReflectionClass $class, ReflectionParameter $parameter): Field
+    private function field(ReflectionClass $class, ClassProperty $property): Field
     {
-        $name = $parameter->getName();
-
-        if (! $parameter->isPromoted()) {
-            throw CannotDescribe::field($class->getName(), $name, 'it is not a promoted constructor property');
-        }
-
-        $type = $parameter->getType();
-
-        if (! $type instanceof ReflectionNamedType || $type->getName() === 'mixed') {
-            throw CannotDescribe::field($class->getName(), $name, 'its type must be a single named type, not a union, intersection or mixed');
-        }
-
-        $property = $this->property($class, $name);
+        $name = $property->property->getName();
+        $nullable = $property->nullable;
+        $typeName = $property->type;
         $rules = [];
 
-        foreach ($property->getAttributes() as $attribute) {
+        foreach ($property->property->getAttributes() as $attribute) {
             if (is_subclass_of($attribute->getName(), Rule::class) && ($rule = $attribute->newInstance()) instanceof Rule) {
                 $rules[] = $rule;
             }
         }
 
-        $field = $this->typed($class, $parameter, $property, $type, $rules);
-
-        if ($parameter->getAttributes(Key::class) !== []) {
-            $this->guardKey($class->getName(), $field);
-        }
-
-        return $field;
-    }
-
-    /**
-     * @param  ReflectionClass<object>  $class
-     * @param  list<Rule>  $rules
-     */
-    private function typed(ReflectionClass $class, ReflectionParameter $parameter, ReflectionProperty $property, ReflectionNamedType $type, array $rules): Field
-    {
-        $name = $parameter->getName();
-        $nullable = $type->allowsNull();
-        $typeName = $type->getName();
-
-        if ($typeName === 'array' || is_a($typeName, Collection::class, true)) {
-            return $this->listOrJson($class, $parameter, $property, $nullable, $rules);
+        if (ListValues::isList($typeName)) {
+            return $this->listOrJson($class, $property, $rules);
         }
 
         $scalar = match ($typeName) {
@@ -198,7 +142,7 @@ final class ClassDescriber implements Describer, Rebuilds
             return new Field($name, $scalar, $nullable, $rules);
         }
 
-        if (! $type->isBuiltin() && enum_exists($typeName)) {
+        if (enum_exists($typeName)) {
             if (! is_a($typeName, BackedEnum::class, true)) {
                 throw CannotDescribe::field($class->getName(), $name, 'a pure enum has no stored value, use a backed enum');
             }
@@ -206,11 +150,11 @@ final class ClassDescriber implements Describer, Rebuilds
             return new Field($name, FieldType::Enum, $nullable, $rules, enum: $typeName);
         }
 
-        if (! $type->isBuiltin() && is_a($typeName, DateTimeInterface::class, true)) {
+        if (is_a($typeName, DateTimeInterface::class, true)) {
             return new Field($name, FieldType::DateTime, $nullable, $rules);
         }
 
-        if ($type->isBuiltin() || ! class_exists($typeName)) {
+        if (! class_exists($typeName)) {
             throw CannotDescribe::field($class->getName(), $name, sprintf('the type %s is not supported', $typeName));
         }
 
@@ -221,17 +165,16 @@ final class ClassDescriber implements Describer, Rebuilds
      * @param  ReflectionClass<object>  $class
      * @param  list<Rule>  $rules
      */
-    private function listOrJson(ReflectionClass $class, ReflectionParameter $parameter, ReflectionProperty $property, bool $nullable, array $rules): Field
+    private function listOrJson(ReflectionClass $class, ClassProperty $property, array $rules): Field
     {
-        $name = $parameter->getName();
-        $constructor = $class->getConstructor();
-        $documented = $constructor === null ? null : $this->docTypes->documented($parameter, $property, $constructor);
+        $name = $property->property->getName();
+        $nullable = $property->nullable;
 
-        if ($documented === null) {
+        if ($property->documented === null) {
             throw CannotDescribe::field($class->getName(), $name, 'an array needs a doc comment such as list<Type> or array<string, mixed>');
         }
 
-        $item = $this->docTypes->listItem($documented);
+        $item = $this->docTypes->listItem($property->documented);
 
         if ($item === null) {
             return new Field($name, FieldType::Json, $nullable, $rules);
@@ -286,8 +229,7 @@ final class ClassDescriber implements Describer, Rebuilds
             return enum_exists($class) ? null : $class;
         }
 
-        $constructor = $parent->getConstructor();
-        $isKnown = interface_exists($class) || trait_exists($class) || ($constructor !== null && $this->docTypes->isOtherType($class, $constructor));
+        $isKnown = interface_exists($class) || trait_exists($class) || $this->docTypes->isOtherType($class, $parent);
 
         return $isKnown ? null : throw CannotDescribe::field($parent->getName(), $property, sprintf('its doc comment names %s, which is no class. Check the spelling and the use statement', $class));
     }
@@ -320,7 +262,7 @@ final class ClassDescriber implements Describer, Rebuilds
         $values = [];
 
         foreach ($shape->fields as $field) {
-            $value = $this->read($shape, $subject, $field->name);
+            $value = StoredValue::of($subject, $shape->name, $field->name);
 
             $values[$field->name] = match ($field->type) {
                 FieldType::Record => $this->recordSnapshot($shape, $field, $value),
@@ -354,31 +296,12 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function items(Shape $shape, Field $field, mixed $list): array
     {
-        return match (true) {
-            $list instanceof Collection => array_values($list->all()),
-            is_array($list) => array_values($list),
-            default => throw UnreadableValue::for($shape->name, $field->name, $field->type, $list),
-        };
+        return array_values(ListValues::of($list) ?? throw UnreadableValue::for($shape->name, $field->name, $field->type, $list));
     }
 
-    private function read(Shape $shape, object $subject, string $property): mixed
+    private function stored(Snapshot $snapshot, Field $field): mixed
     {
-        // The object can be of a subclass, which doesn't know the private properties of the described class.
-        $class = class_exists($shape->name) && $subject instanceof $shape->name ? $shape->name : $subject::class;
-
-        return $this->property(new ReflectionClass($class), $property)->getValue($subject);
-    }
-
-    /**
-     * A private property is only known to the class that declares it, and a promoted one comes with the constructor.
-     *
-     * @param  ReflectionClass<object>  $class
-     */
-    private function property(ReflectionClass $class, string $name): ReflectionProperty
-    {
-        $promoted = $class->getConstructor()?->getDeclaringClass()->getProperty($name);
-
-        return $promoted?->isPrivate() === true ? $promoted : $class->getProperty($name);
+        return StoredValue::of($this->sourceOf($snapshot), $snapshot->shape->name, $field->name);
     }
 
     private function sourceOf(Snapshot $snapshot): object
@@ -391,17 +314,17 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function build(Snapshot $keep, Snapshot $other, array $taken, int $depth): object
     {
-        $arguments = [];
+        $changed = [];
 
         foreach ($keep->shape->fields as $field) {
             $mine = array_values(array_filter($taken, fn (Change $change): bool => $change->segments[$depth] === $field->name));
 
-            $arguments[$field->name] = $mine === []
-                ? $this->read($keep->shape, $this->sourceOf($keep), $field->name)
-                : $this->rebuildField($field, $keep, $other, $mine, $depth);
+            if ($mine !== []) {
+                $changed[$field->name] = $this->rebuildField($field, $keep, $other, $mine, $depth);
+            }
         }
 
-        return (new ReflectionClass($this->sourceOf($keep)))->newInstanceArgs($arguments);
+        return $this->builder->build($keep->shape, $this->sourceOf($keep), $changed);
     }
 
     /**
@@ -411,7 +334,7 @@ final class ClassDescriber implements Describer, Rebuilds
     {
         foreach ($mine as $change) {
             if (count($change->segments) === $depth + 1) {
-                return $this->read($other->shape, $this->sourceOf($other), $field->name);
+                return $this->stored($other, $field);
             }
         }
 
@@ -468,7 +391,7 @@ final class ClassDescriber implements Describer, Rebuilds
             $items[] = $this->sourceOf($snapshot);
         }
 
-        return $this->wrap($this->read($keep->shape, $this->sourceOf($keep), $field->name), $items);
+        return ListValues::like($this->stored($keep, $field), $items);
     }
 
     /**
@@ -486,15 +409,7 @@ final class ClassDescriber implements Describer, Rebuilds
             $values[] = $change->new;
         }
 
-        return $this->wrap($this->read($keep->shape, $this->sourceOf($keep), $field->name), $values);
-    }
-
-    /**
-     * @param  list<mixed>  $items
-     */
-    private function wrap(mixed $original, array $items): mixed
-    {
-        return $original instanceof Collection ? new ($original::class)($items) : $items;
+        return ListValues::like($this->stored($keep, $field), $values);
     }
 
     private function idOf(Shape $itemShape, Snapshot $item, Snapshot $parent, Field $field): string
