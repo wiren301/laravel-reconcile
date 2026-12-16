@@ -23,6 +23,8 @@ use phpDocumentor\Reflection\Types\Integer;
 use phpDocumentor\Reflection\Types\Object_;
 use phpDocumentor\Reflection\Types\String_;
 use ReflectionClass;
+use Spatie\LaravelData\Lazy;
+use Spatie\LaravelData\Optional;
 
 /** @internal */
 final class ClassDescriber implements Describer, Rebuilds
@@ -107,7 +109,7 @@ final class ClassDescriber implements Describer, Rebuilds
 
     private function readerFor(string $class): PropertyReader
     {
-        return new PlainProperties($this->docTypes);
+        return DataProperties::reads($class) ? new DataProperties($this->docTypes) : new PlainProperties($this->docTypes);
     }
 
     /**
@@ -260,9 +262,16 @@ final class ClassDescriber implements Describer, Rebuilds
     private function snapshotOf(Shape $shape, object $subject): Snapshot
     {
         $values = [];
+        $missing = [];
 
         foreach ($shape->fields as $field) {
-            $value = StoredValue::of($subject, $shape->name, $field->name);
+            $value = $this->given(StoredValue::of($subject, $shape->name, $field->name));
+
+            if ($value instanceof Optional) {
+                $missing[] = $field->name;
+
+                continue;
+            }
 
             $values[$field->name] = match ($field->type) {
                 FieldType::Record => $this->recordSnapshot($shape, $field, $value),
@@ -275,7 +284,16 @@ final class ClassDescriber implements Describer, Rebuilds
             };
         }
 
-        return new Snapshot($shape, $values, $subject);
+        return new Snapshot($shape, $values, $subject, missing: $missing);
+    }
+
+    private function given(mixed $stored): mixed
+    {
+        while ($stored instanceof Lazy) {
+            $stored = $stored->resolve();
+        }
+
+        return $stored;
     }
 
     private function recordSnapshot(Shape $parent, Field $field, mixed $value): ?Snapshot
@@ -284,8 +302,8 @@ final class ClassDescriber implements Describer, Rebuilds
             return null;
         }
 
-        if (! is_object($value) || $field->shape === null) {
-            throw UnreadableValue::for($parent->name, $field->name, $field->type, $value);
+        if ($field->shape === null || ! $value instanceof $field->shape->name) {
+            throw UnreadableValue::for($parent->name, $field->name, FieldType::Record, $value);
         }
 
         return $this->snapshotOf($field->shape, $value);
@@ -417,9 +435,9 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function listLike(Field $field, Snapshot $keep, Snapshot $other, array $items): mixed
     {
-        $kept = $this->stored($keep, $field);
+        $kept = $this->given($this->stored($keep, $field));
 
-        foreach ([$kept, $this->stored($other, $field)] as $list) {
+        foreach ([$kept, $this->given($this->stored($other, $field))] as $list) {
             if (array_filter(array_keys(ListValues::of($list) ?? []), is_string(...)) !== []) {
                 throw CannotDescribe::field($keep->shape->name, $field->name, 'its items have text keys, which a new list would lose');
             }

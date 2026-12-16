@@ -56,6 +56,6 @@ final class ObjectBuilder
 
     private function canBeSet(ReflectionProperty $property): bool
     {
-        return ! $property->isStatic() && ! $property->isReadOnly();
+        return ! $property->isStatic() && ! $property->isReadOnly() && ! DataProperties::isWorkedOut($property);
     }
 }

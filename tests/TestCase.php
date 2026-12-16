@@ -13,6 +13,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Topic;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use Orchestra\Testbench\TestCase as Orchestra;
+use Spatie\LaravelData\LaravelDataServiceProvider;
 
 abstract class TestCase extends Orchestra
 {
@@ -37,7 +38,7 @@ abstract class TestCase extends Orchestra
      */
     protected function getPackageProviders($app): array
     {
-        return [ReconcileServiceProvider::class];
+        return [LaravelDataServiceProvider::class, ReconcileServiceProvider::class];
     }
 
     /**
