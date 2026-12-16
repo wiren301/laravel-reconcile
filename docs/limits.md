@@ -43,6 +43,8 @@ These never show in the preview:
 
 They stay on customer 2. If you delete customer 2 or its pivot row for good, they are gone.
 
+Only the `$hidden` of the class counts. `makeHidden()` and `makeVisible()` on one record change nothing for a comparison, a merge or the log.
+
 ### Every field is chosen on its own
 
 The package doesn't know that some fields belong together. If it takes `price`, it doesn't take `currency` along. And if it takes `default_address_id`, the address itself can still stay on customer 2.
@@ -106,7 +108,7 @@ The automatic tests run on SQLite. Merges were also checked by hand on MySQL 8.0
 
 **What isn't logged**
 
-[The log](change-log.md) listens to the events of a model. What skips those events, skips the log:
+[The log](change-log.md) works with the events of a model. What skips those events, skips the log:
 
 - `Customer::query()->update([...])`, `->delete()` on a query, and raw SQL,
 - `saveQuietly()` and everything else that saves without events,
@@ -116,19 +118,24 @@ The automatic tests run on SQLite. Merges were also checked by hand on MySQL 8.0
 
 A `created` entry has only the values you gave. A default that the database fills in isn't in there.
 
+The columns of a table are read once per request or job. If you add a column and then save records in that same run, for example in one migration, the new column isn't logged yet.
+
 **The entry and the save**
 
 - Saving a record and writing its entry are two steps. If the second one fails, you get an error, but the record is saved already. Do they have to succeed together? Put the save in a `DB::transaction()`. A merge always does that.
 - That only works when the log is in the same database as the model. With another connection, a save that's rolled back can leave an entry behind.
-- After `increment()`, `decrement()` or a save with `DB::raw()`, the new value is read from the database. That costs one extra query.
+- Sometimes a value has to be read from the database, which costs one extra query: after `increment()`, `decrement()` or a save with `DB::raw()`, and when a listener saves the same record again.
+- A model that uses the trait can't have its own `fireModelEvent()` method, because the trait needs that one. Move yours to a parent class.
+- Does your login code save the user while it looks up who is logged in, for example to count visits? Then use `saveQuietly()` there. Otherwise logging that save looks up the user again, and so on.
 
 **Which record an entry belongs to**
 
 - An entry is found by the class and the key of the record. If you change the key, the history starts again.
 - The same happens when you rename the class, or add it to the morph map later.
-- The table needs a primary key of one column, and the model has to know it after saving. Otherwise you get an `InvalidConfiguration` error.
+- The table needs a primary key of one column, and the model has to know it after saving. Otherwise you get an `InvalidConfiguration` error. For a pivot model with an `id`, set `$incrementing = true`.
 
 **What others can read**
 
 - `$visible` doesn't limit the log, only `$hidden` and `ignore()` do.
 - The log holds real values from your database. See [Delete entries](change-log.md#delete-entries).
+- With an activity model of your own for spatie's log, don't give its columns an encrypted cast. `history()` can't read those.

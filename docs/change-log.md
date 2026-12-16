@@ -63,11 +63,14 @@ php artisan vendor:publish --provider="Spatie\Activitylog\ActivitylogServiceProv
 php artisan migrate
 ```
 
-Do you use that package already? Then there is nothing to install or set. Only check that its table has an `event` column. Old installations can miss it. Then run the last two commands above, which add only what's missing.
+Do you use that package already? Then there is nothing to install or set, as long as its table is up to date:
+
+- **Version 4:** the table needs an `event` column. An old installation can miss it. The last two commands above add it.
+- **Version 5:** the table needs an `attribute_changes` column. If you came from version 4, follow [spatie's upgrade guide](https://github.com/spatie/laravel-activitylog/blob/main/UPGRADING.md).
 
 A few things to know:
 
-- **Do your models have UUID or ULID keys?** Then change `nullableMorphs` to `nullableUuidMorphs` or `nullableUlidMorphs` in spatie's migration, before you run it. If some models have numbers and others UUIDs, use our own table: that one takes every kind of key.
+- **Do your models have UUID or ULID keys?** Then change spatie's migration before you run it. The line with `subject` is for your models, and the line with `causer` is for your users. Use `nullableUuidMorphs` or `nullableUlidMorphs` there instead of `nullableMorphs`. If some models have numbers and others UUIDs, use our own table: that one takes every kind of key.
 - The entries have the log name `reconcile`, so you can tell them apart from your own. `history()` shows only those.
 - Don't use spatie's `LogsActivity` on the same model. Every change would be logged twice, so you get an `InvalidConfiguration` error.
 - When you switch spatie's log off, nothing is logged here either.
@@ -96,7 +99,7 @@ Set it in `config/reconcile.php`:
 |---|---|---|
 | `created` | a new record is saved | every field that has a value |
 | `updated` | a record is saved and something changed | only the fields that changed |
-| `deleted` | a record is deleted, or soft-deleted | the last value of every field |
+| `deleted` | a record is deleted, or soft-deleted | the last value of every field that had one |
 | `restored` | a soft-deleted record comes back | nothing |
 | `merged` | the record was part of a [merge](#merges) | the fields that the merge changed |
 
@@ -114,7 +117,17 @@ $entry->at;    // a DateTimeImmutable
 $entry->by;    // ['type' => 'App\Models\User', 'id' => 7]
 ```
 
-Sometimes the old value isn't known. That happens when you load a record without a column, with `select()`, and then change that column. It also happens when you change a record right after `create()`, in a column you didn't give a value. The entry then has the new value and no `old`.
+Sometimes the old value isn't known. That happens when you load a record without a column, with `select()`, and then change that column. It also happens when you change a record right after `create()`, in a column you didn't give a value. The entry then has the new value and no `old`. In the same way, a record that you loaded with `select('id')` and then delete gives an entry without its last values.
+
+### The history of a record that is gone
+
+You don't need the record itself, only its key:
+
+```php
+$customer = (new Customer)->forceFill(['id' => 2]);
+
+$customer->history()->first()->toArray(); // who deleted it, when, and its last values
+```
 
 ## What is left out
 
@@ -130,8 +143,11 @@ Some values are logged in another form:
 | Value | In the log |
 |---|---|
 | a column with an `encrypted` cast | the encrypted text, as it is in the database |
-| a column with a `hashed` cast | `a hashed value`, so you see that the password changed |
+| a column with a `hashed` cast | `a hashed value`, so you see that it changed |
+| an encrypted value that can't be decrypted | `a value that cannot be decrypted` |
 | binary data | `binary data, 16 bytes` |
+
+Laravel's own `User` model has `password` in `$hidden`. So a changed password gives no entry there, unless you use `include('password')`.
 
 Use `ignore()` for what nobody should read back later:
 
@@ -207,6 +223,8 @@ Activity::defaultCauser($user, fn () => $customer->update(['phone' => '06 123456
 
 In version 4 that is `CauserResolver::setCauser($user)`.
 
+Spatie's log can only name a user that is an Eloquent model. If your app logs in users of another kind, such as Laravel's `GenericUser`, use our own table.
+
 ## Delete entries
 
 The log holds real names, phone numbers and other personal data. Deleting a customer doesn't delete its entries. If someone asks you to remove their data, remove these too.
@@ -240,7 +258,7 @@ DB::table('reconcile_changes')
 DB::table('reconcile_changes')->where('created_at', '<', now()->subYear())->delete();
 ```
 
-A customer that was merged has entries too. Use `Customer::withTrashed()` to find it.
+A customer that was merged into another one has entries too. If it's soft-deleted, find it with `Customer::withTrashed()`. If it's gone, [its key is enough](#the-history-of-a-record-that-is-gone).
 
 ## Use your own log
 

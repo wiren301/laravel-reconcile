@@ -17,14 +17,20 @@ final class InvalidConfiguration extends ReconcileException
     }
 
     /** @internal */
-    public static function unknownKey(string $class, string $key): self
+    public static function ownEvents(string $class): self
     {
-        return new self(sprintf('%s uses LogsChanges. The record was saved, but the model does not know its %s, so there is nothing to log the change under. Set the key before you save.', $class, $key));
+        return new self(sprintf('%s uses LogsChanges and has a fireModelEvent() method of its own, so no change would be logged. Move that method to a parent class.', $class));
     }
 
     /** @internal */
-    public static function noKey(string $class, string $key): self
+    public static function unknownKey(string $class, string $key): self
     {
-        return new self(sprintf('%s uses LogsChanges, but its table has no column %s to find the history of a record by. Remove the trait.', $class, $key));
+        return new self(sprintf('%s uses LogsChanges. The record was saved, but the model does not know its %s, so there is nothing to log the change under. Set the key before you save, or set $incrementing to true on the model when the database counts it.', $class, $key));
+    }
+
+    /** @internal */
+    public static function noKey(string $class): self
+    {
+        return new self(sprintf('%s uses LogsChanges, but it has no key of one column to find the history of a record by. Remove the trait.', $class));
     }
 }

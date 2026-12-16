@@ -219,8 +219,10 @@ final class ModelDescriber implements Describer, SnapshotsPairs
     /**
      * @return list<Field>
      */
-    private function describeColumns(Model $model): array
+    private function describeColumns(Model $record): array
     {
+        // The fields are kept for every record of the class, and this one can have had makeVisible() or other casts.
+        $model = (new ($record::class))->setConnection($record->getConnectionName())->setTable($record->getTable());
         $settings = $this->settings($model);
 
         $left = array_diff(
@@ -228,12 +230,12 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             [null],
         );
 
-        if ($model->usesTimestamps()) {
+        // Not usesTimestamps(), which says no inside withoutTimestamps().
+        if ($model->timestamps) {
             $left = [...$left, $model->getCreatedAtColumn(), $model->getUpdatedAtColumn()];
         }
 
-        // Hidden by the class: these fields are kept for every record, and this one can have had makeVisible().
-        $left = [...$left, self::deletedAtColumn($model), ...array_diff((new ($model::class))->getHidden(), $settings->included()), ...$this->computed($this->schema->connectionName($model), $model->getTable())];
+        $left = [...$left, self::deletedAtColumn($model), ...array_diff($model->getHidden(), $settings->included()), ...$this->computed($this->schema->connectionName($model), $model->getTable())];
         $fields = [];
 
         foreach ($this->schema->columns($this->schema->connectionName($model), $model->getTable()) as $column) {

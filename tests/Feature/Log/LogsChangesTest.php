@@ -7,6 +7,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use IonDonos\Reconcile\Core\Rule;
 use IonDonos\Reconcile\Eloquent\LogsChanges;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Exceptions\InvalidConfiguration;
@@ -98,6 +99,22 @@ it('logs that a password changed, without the hash, and nothing of a remember to
     ]);
 });
 
+it('keeps a hash out when a rule cannot read it', function () {
+    Customer::$configure = fn (Reconciliation $r) => $r->rule('phone', new class implements Rule
+    {
+        public function normalize(mixed $value): mixed
+        {
+            throw new LogicException('not for hashes');
+        }
+    });
+    $customer = LoggedCustomer::create(['name' => 'Jan'])->mergeCasts(['phone' => 'hashed']);
+    $customer->update(['phone' => 'one']);
+    $customer->update(['phone' => 'two']);
+    $customer->delete();
+    expect($customer->history()->map(fn (LogEntry $entry): array => [$entry->old['phone'] ?? null, $entry->new['phone'] ?? null])->all())
+        ->toBe([['a hashed value', null], ['a hashed value', 'a hashed value'], [null, 'a hashed value'], [null, null]]);
+});
+
 it('logs an encrypted value as it is stored', function () {
     $customer = LoggedCustomer::create(['name' => 'Jan', 'private_note' => 'plain-one']);
     $stored = $customer->getAttributes()['private_note'];
@@ -151,6 +168,10 @@ it('uses the names of the morph map, and refuses a class that has to be in there
         expect($customer->history()->first()?->by)->toBe(['type' => 'user', 'id' => 5])
             ->and(fn () => LoggedOrder::create(['customer_id' => $customer->id, 'status' => 'open']))->toThrow(ClassMorphViolationException::class)
             ->and(LoggedOrder::query()->count())->toBe(0);
+
+        Relation::morphMap(['customer' => LoggedCustomer::class], false);
+        expect(fn () => LoggedCustomer::create(['name' => 'Piet']))->toThrow(ClassMorphViolationException::class)
+            ->and(DB::table('customers')->count())->toBe(1);
     } finally {
         Relation::requireMorphMap(false);
         Relation::morphMap([], false);
@@ -181,7 +202,9 @@ it('refuses a wrong setup before anything is saved', function (Closure $save, st
         LoggedCustomer::create(['name' => 'Piet']);
     }, 'customers', 'change_log'],
     'the trait of spatie too' => [fn (int $id) => TwiceLogged::create(['customer_id' => $id, 'status' => 'open']), 'orders', 'LogsActivity'],
-    'a table without the key' => [fn (int $id) => LoggedTag::create(['customer_id' => $id, 'tag_id' => 1]), 'customer_tag', 'no column id'],
+    'a table without the key' => [fn (int $id) => LoggedTag::create(['customer_id' => $id, 'tag_id' => 1]), 'customer_tag', 'no key of one column'],
+    'a model without a key' => [fn (int $id) => (new LoggedTag(['customer_id' => $id, 'tag_id' => 1]))->setKeyName(null)->save(), 'customer_tag', 'no key of one column'],
+    'a model with a key of two columns' => [fn (int $id) => (new LoggedTag(['customer_id' => $id, 'tag_id' => 1]))->setKeyName(['customer_id', 'tag_id'])->save(), 'customer_tag', 'no key of one column'],
 ]);
 
 it('refuses a wrong setup before an update or a delete too', function (string $action) {

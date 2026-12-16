@@ -3,6 +3,7 @@
 namespace IonDonos\Reconcile\Log;
 
 use Closure;
+use DateTimeInterface;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\Factory as Auth;
 use Illuminate\Contracts\Container\Container;
@@ -31,8 +32,14 @@ final class ChangeRecorder
 {
     private const TRAITS_OF_SPATIE = ['Spatie\Activitylog\Models\Concerns\LogsActivity', 'Spatie\Activitylog\Traits\LogsActivity'];
 
-    /** @var WeakMap<Model, true> */
+    /** @var WeakMap<Model, bool> models in a save(): false until that fires "updating", then true */
     private WeakMap $saving;
+
+    /** @var WeakMap<Model, array<string, mixed>> the original of a column at the time its change was logged */
+    private WeakMap $logged;
+
+    /** @var WeakMap<Model, array<array-key, mixed>> what was stored before the change */
+    private WeakMap $before;
 
     /** @var list<array{class-string<Model>, string, int|string|null}> */
     private array $merging = [];
@@ -44,6 +51,8 @@ final class ChangeRecorder
         private readonly Sameness $sameness,
     ) {
         $this->saving = new WeakMap;
+        $this->logged = new WeakMap;
+        $this->before = new WeakMap;
     }
 
     public static function isLogged(Model $model): bool
@@ -63,24 +72,60 @@ final class ChangeRecorder
         }
 
         if (! in_array($model->getKeyName(), array_column($this->schema->columns($this->schema->connectionName($model), $model->getTable()), 'name'), true)) {
-            throw InvalidConfiguration::noKey($model::class, $model->getKeyName());
+            throw InvalidConfiguration::noKey($model::class);
         }
 
-        // Throws when the app requires a morph map and the model isn't in it.
+        // These throw when the app requires a morph map and the class of the record or the user isn't in it.
         $model->getMorphClass();
+        $this->by();
     }
 
     /**
-     * Marks a save(), because increment() and decrement() fire the same "updated" while they leave other changes unsaved.
+     * Marks a save(), because increment() and decrement() fire the same events while they leave other changes unsaved.
+     *
+     * @param  Closure(): bool  $save
      */
-    public function saving(Model $model): void
+    public function duringSave(Model $model, Closure $save): bool
     {
-        $this->saving[$model] = true;
+        $this->saving[$model] = false;
+
+        try {
+            return $save();
+        } finally {
+            unset($this->saving[$model]);
+        }
     }
 
-    public function saved(Model $model): void
+    /**
+     * Before the listeners of an event run.
+     */
+    public function firing(string $event, Model $model): void
     {
-        unset($this->saving[$model]);
+        if ($event === 'updating') {
+            // True only for the first one in a save(). Another one is from an increment() in a listener.
+            $isSave = ($this->saving[$model] ?? null) === false;
+            unset($this->saving[$model]);
+
+            if ($isSave) {
+                $this->saving[$model] = true;
+            }
+        }
+
+        match ($event) {
+            'creating', 'updating', 'deleting' => $this->prepare($model),
+            'created', 'updated', 'deleted', 'restored' => $this->record(LogEvent::from($event), $model),
+            default => null,
+        };
+    }
+
+    /**
+     * After the listeners of an event, which can have saved the record themselves.
+     */
+    public function fired(string $event, Model $model): void
+    {
+        if ($event === 'updating' || $event === 'deleting') {
+            $this->readBefore($model);
+        }
     }
 
     /**
@@ -125,19 +170,24 @@ final class ChangeRecorder
         $this->write($retired, LogEvent::Merged, $changes, ['into' => LogValue::key($result->keptKey), 'retired' => $result->retired->value]);
     }
 
-    public function record(LogEvent $event, Model $model): void
+    private function record(LogEvent $event, Model $model): void
     {
         if (in_array($this->identify($model), $this->merging, true)) {
             return;
         }
 
         [$old, $new] = match ($event) {
-            LogEvent::Created => [[], $this->values($model, $this->written($model, array_keys($model->getAttributes())))],
-            LogEvent::Updated => $this->differences($model, $model->getRawOriginal(), $this->written($model, array_keys($model->getChanges()))),
+            LogEvent::Created => [[], $this->values($model, $this->written($model, array_keys($model->getAttributes()), true))],
+            LogEvent::Updated => $this->differences($model, $this->before[$model] ?? [], $this->written($model, array_keys($model->getChanges()), $this->saving[$model] ?? false)),
             // Not the attributes: they can hold a change that was never saved.
-            LogEvent::Deleted => [$this->values($model, $model->getRawOriginal()), []],
+            LogEvent::Deleted => [$this->values($model, $this->before[$model] ?? []), []],
             default => [[], []],
         };
+
+        if ($event === LogEvent::Updated) {
+            $original = $model->getRawOriginal();
+            $this->logged[$model] = [...$this->logged[$model] ?? [], ...array_map(fn (string $column): mixed => $original[$column] ?? null, array_combine(array_keys($new), array_keys($new)))];
+        }
 
         if ($event === LogEvent::Updated && $new === []) {
             return;
@@ -168,19 +218,58 @@ final class ChangeRecorder
     }
 
     /**
+     * Eloquent brings the originals up to date only after the events, so in a listener that saves again they are too old.
+     * Those columns are read from the database, before they change.
+     */
+    private function readBefore(Model $model): void
+    {
+        $original = $model->getRawOriginal();
+        $logged = $this->logged[$model] ?? [];
+        $isSave = $this->saving[$model] ?? false;
+        $unsure = [];
+
+        foreach ($this->fields($model) as $field) {
+            $value = $original[$field->name] ?? null;
+            $isTooOld = array_key_exists($field->name, $logged) && $logged[$field->name] === $value;
+            // In a listener of "created" there are no originals yet. Outside a save(), what the model has may never be saved.
+            $isNotLoaded = ($original === [] || ! $isSave) && ! array_key_exists($field->name, $original) && array_key_exists($field->name, $model->getAttributes());
+
+            if ($isTooOld || $isNotLoaded || $this->isWorkedOut($value)) {
+                $unsure[] = $field->name;
+            }
+        }
+
+        try {
+            $stored = $unsure === [] ? [] : $this->describer->storedValues($model, $unsure);
+        } catch (CannotDescribe) {
+            // The record is gone.
+            $stored = [];
+        }
+
+        $this->before[$model] = [...array_diff_key($original, array_flip($unsure)), ...$stored];
+    }
+
+    /**
+     * Whether the database or its driver makes another value of this.
+     */
+    private function isWorkedOut(mixed $value): bool
+    {
+        return $value instanceof Expression || $value instanceof DateTimeInterface;
+    }
+
+    /**
      * What was stored in these columns, where the model itself doesn't know that for sure.
      *
      * @param  list<array-key>  $columns
      * @return array<array-key, mixed>
      */
-    private function written(Model $model, array $columns): array
+    private function written(Model $model, array $columns, bool $isSave): array
     {
         $values = array_intersect_key($model->getAttributes(), array_flip($columns));
-        $isSave = isset($this->saving[$model]);
         $unknown = [];
 
         foreach ($this->fields($model) as $field) {
-            if (array_key_exists($field->name, $values) && (! $isSave || $values[$field->name] instanceof Expression)) {
+            if (array_key_exists($field->name, $values) && (! $isSave || $this->isWorkedOut($values[$field->name]))) {
                 $unknown[] = $field->name;
             }
         }
@@ -208,18 +297,14 @@ final class ChangeRecorder
         $values = [];
 
         foreach ($this->fields($model) as $field) {
-            $value = $stored[$field->name] ?? null;
-
             try {
-                $cast = $value === null ? null : $this->cast($model, $field, $stored);
-                $isEmpty = $this->sameness->isEmpty($field, $cast);
-                $value = $this->shown($model, $field, $value, $cast);
+                $isEmpty = ! isset($stored[$field->name]) || $this->sameness->isEmpty($field, $this->cast($model, $field, $stored));
             } catch (Throwable) {
                 $isEmpty = false;
             }
 
             if (! $isEmpty) {
-                $values[$field->name] = LogValue::of($value);
+                $values[$field->name] = $this->shown($model, $field, $stored);
             }
         }
 
@@ -241,22 +326,17 @@ final class ChangeRecorder
             }
 
             $isKnown = array_key_exists($field->name, $before);
-            [$from, $to] = [$before[$field->name] ?? null, $after[$field->name]];
 
             try {
-                $castFrom = $isKnown ? $this->cast($model, $field, $before) : null;
-                $castTo = $this->cast($model, $field, $after);
-                $isSame = $isKnown && $this->sameness->same($field, $castFrom, $castTo, $model::class, $field->name);
-
-                [$from, $to] = [$this->shown($model, $field, $from, $castFrom), $this->shown($model, $field, $to, $castTo)];
+                $isSame = $isKnown && $this->sameness->same($field, $this->cast($model, $field, $before), $this->cast($model, $field, $after), $model::class, $field->name);
             } catch (Throwable) {
                 // The record is saved already, and a value that a rule or cast can't read is no reason to stop.
-                $isSame = $isKnown && $from === $to;
+                $isSame = $before[$field->name] === $after[$field->name];
             }
 
             if (! $isSame) {
-                $old += $isKnown ? [$field->name => LogValue::of($from)] : [];
-                $new[$field->name] = LogValue::of($to);
+                $old += $isKnown ? [$field->name => $this->shown($model, $field, $before)] : [];
+                $new[$field->name] = $this->shown($model, $field, $after);
             }
         }
 
@@ -275,17 +355,27 @@ final class ChangeRecorder
     /**
      * What goes in the log for a value. An encrypted one stays encrypted, and the hash of a password is no use to anyone
      * who should read a log.
+     *
+     * @param  array<array-key, mixed>  $stored
      */
-    private function shown(Model $model, Field $field, mixed $stored, mixed $cast): mixed
+    private function shown(Model $model, Field $field, array $stored): mixed
     {
+        $value = $stored[$field->name] ?? null;
         $type = $model->getCasts()[$field->name] ?? null;
+        $isEncrypted = is_string($type) && CastTypes::isEncrypted($type);
 
-        return match (true) {
-            ! is_string($type), $cast === null => $cast,
-            strtolower($type) === 'hashed' => 'a hashed value',
-            CastTypes::isEncrypted($type) => $stored,
-            default => $cast,
-        };
+        if ($value === null || (is_string($type) && strtolower($type) === 'hashed')) {
+            return $value === null ? null : 'a hashed value';
+        }
+
+        try {
+            $cast = $this->cast($model, $field, $stored);
+        } catch (Throwable) {
+            // It can be plain text, from before the column was encrypted.
+            return $isEncrypted ? 'a value that cannot be decrypted' : LogValue::of($value);
+        }
+
+        return LogValue::of($isEncrypted ? $value : $cast);
     }
 
     /**

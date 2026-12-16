@@ -3,12 +3,15 @@
 namespace IonDonos\Reconcile\Eloquent;
 
 use Illuminate\Container\Container;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Events\NullDispatcher;
 use Illuminate\Support\Collection;
+use IonDonos\Reconcile\Exceptions\InvalidConfiguration;
 use IonDonos\Reconcile\Log\ChangeLog;
 use IonDonos\Reconcile\Log\ChangeRecorder;
 use IonDonos\Reconcile\Log\LogEntry;
-use IonDonos\Reconcile\Log\LogEvent;
+use ReflectionMethod;
 
 /**
  * Logs every change that is saved through the model.
@@ -28,25 +31,44 @@ trait LogsChanges
     /** @internal */
     public static function bootLogsChanges(): void
     {
-        // The recorder is looked up at each event: a model boots once, and a new request or job gets another one.
-        foreach (['creating', 'updating', 'deleting'] as $event) {
-            static::registerModelEvent($event, function (Model $model): void {
-                Container::getInstance()->make(ChangeRecorder::class)->prepare($model);
-            });
+        // A method of the class itself replaces the one of this trait, and then nothing would be logged.
+        if ((new ReflectionMethod(self::class, 'fireModelEvent'))->getFileName() !== __FILE__) {
+            throw InvalidConfiguration::ownEvents(self::class);
+        }
+    }
+
+    /**
+     * Not with listeners: one that runs earlier can save the record again, and one that returns a value can stop the rest.
+     *
+     * @internal
+     *
+     * @param  string  $event
+     * @param  bool  $halt
+     * @return mixed
+     */
+    protected function fireModelEvent($event, $halt = true)
+    {
+        if (static::getEventDispatcher() === null || static::getEventDispatcher() instanceof NullDispatcher) {
+            return parent::fireModelEvent($event, $halt);
         }
 
-        static::registerModelEvent('saving', function (Model $model): void {
-            Container::getInstance()->make(ChangeRecorder::class)->saving($model);
-        });
+        $recorder = Container::getInstance()->make(ChangeRecorder::class);
+        $recorder->firing($event, $this);
+        $result = parent::fireModelEvent($event, $halt);
 
-        foreach ([LogEvent::Created, LogEvent::Updated, LogEvent::Deleted, LogEvent::Restored] as $event) {
-            static::registerModelEvent($event->value, function (Model $model) use ($event): void {
-                Container::getInstance()->make(ChangeRecorder::class)->record($event, $model);
-            });
-        }
+        $recorder->fired($event, $this);
 
-        static::registerModelEvent('saved', function (Model $model): void {
-            Container::getInstance()->make(ChangeRecorder::class)->saved($model);
-        });
+        return $result;
+    }
+
+    /**
+     * @internal
+     *
+     * @param  Builder<static>  $query
+     * @return bool
+     */
+    protected function performUpdate(Builder $query)
+    {
+        return Container::getInstance()->make(ChangeRecorder::class)->duringSave($this, fn (): bool => parent::performUpdate($query));
     }
 }
