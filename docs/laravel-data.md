@@ -63,7 +63,12 @@ For something that was added you choose between `Choice::Take` and `Choice::Leav
 
 ## Lists
 
-Say what's in a list in any way that laravel-data understands: `#[DataCollectionOf(OrderData::class)]`, `@var OrderData[]` or `@var list<OrderData>`. The list can be an array, a `Collection` or a `DataCollection`.
+Say what's in a list in one of these ways:
+
+- `#[DataCollectionOf(OrderData::class)]` on the property,
+- `@var` on the property, `@param` on the constructor or `@property` on the class, with `OrderData[]`, `list<OrderData>` or `Collection<int, OrderData>`.
+
+The list can be an array, a `Collection` or a `DataCollection`.
 
 The items need a `#[Key]`, so the package knows which two belong together:
 
@@ -90,6 +95,10 @@ final class BasketData extends Data
 }
 ```
 
+Inside an order that both sides have, a value that wasn't given is filled in, as above. A `null` there isn't: it stays `null`, unless you take the other value.
+
+The rest is the same as for [lists in plain objects](comparing-objects.md#lists).
+
 ## What happens with…
 
 | | When comparing | In the merged object |
@@ -100,17 +109,25 @@ final class BasketData extends Data
 | a mapped name, such as `phone_number` | the path has the PHP name, `phone` | |
 | a cast | | doesn't run again: the values are used as they are |
 | `include()`, `additional()` and `wrap()` | left out | not set |
+| a private or protected property outside the constructor | left out | not set, unless the constructor does it |
 
 ## What it can't read
 
-You get a `CannotDescribe` error that names the property when:
+You get a `CannotDescribe` error that names the class, and the property if it's about one, when:
 
 - a property has more than one type next to `null`, `Optional` and `Lazy`, such as `int|string`, or is `mixed`,
 - a list can be `null`. Use an empty list, or `Optional`,
-- a list holds objects under text keys, such as `array<string, OrderData>`,
+- an array holds Data objects but isn't a list of them, such as `array<string, OrderData>`,
 - a property holds one page of a list, such as a paginator,
 - a `#[Key]` is `Optional`, `Lazy`, hidden or computed,
+- two classes refer to each other, such as an order with its customer and a customer with its orders. `Lazy` doesn't help,
+- a property is `readonly` and isn't in the constructor,
 - the class is abstract,
 - the constructor asks for something that isn't a property.
 
-`Lazy::inertia()`, `Lazy::inertiaDeferred()` and `Lazy::closure()` don't work either. They give something for an Inertia page instead of the value, and you get an `UnreadableValue` error.
+You get an `UnreadableValue` error when:
+
+- a `Lazy` value can't be fetched, for example because the relation isn't loaded. Load it first,
+- a value is `Lazy::inertia()`, `Lazy::inertiaDeferred()` or `Lazy::closure()`. Those give something for an Inertia page instead of the value.
+
+A merge has [a few limits more](comparing-objects.md#what-it-cant-build).

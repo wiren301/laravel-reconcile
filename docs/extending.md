@@ -87,7 +87,7 @@ To change the choices of just one plan, use [`pickUsing()`](merging-models.md#ch
 
 ## Describe a class it can't read
 
-Some classes keep their values private. This `Money` class has only methods:
+Some classes don't say enough about their values. This `Money` class keeps its amount as text, so `1.0` and `1.00` would be a difference:
 
 ```php
 final class Money

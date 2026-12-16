@@ -4,7 +4,7 @@ You can compare and merge plain PHP objects too, without a model or a database. 
 
 ## Write the class
 
-The package reads the public properties in the constructor:
+The package reads the properties in the constructor, also the private ones:
 
 ```php
 use IonDonos\Reconcile\Attributes\Key;
@@ -33,7 +33,7 @@ final readonly class CustomerData
 
 Two things to add for lists:
 
-- **Say what's in the list**, with `@var list<OrderData>` or `@var OrderData[]`. PHP itself only knows it's an array.
+- **Say what's in the list**, with `@var list<OrderData>` or `@var OrderData[]`. PHP itself only knows it's an array. For texts or numbers, use `list<string>` or `list<int>`.
 - **Mark the key of each item** with `#[Key]`. That's how the package knows that order 1 in one list is order 1 in the other. You can mark more than one property, and then they form the key together.
 
 `#[IgnoreCase]` is optional. It says that capitals don't matter in the email: see [When two values are the same](same-values.md).
@@ -96,20 +96,40 @@ $merged = Reconcile::merge($before, $after)
 
 The default choices are the same as for models. An empty field is filled in, a field with a value stays, and new list items are added. That's why order 2 and the tag `news` are in the result without a `pick()`.
 
+Inside an order that both sides have, nothing is filled in by itself. Use `pick()` there, as for the status of order 1.
+
 `picks()`, `pick()`, `withPicks()` and `pickUsing()` work [as they do for models](merging-models.md#choose-what-the-kept-record-takes). To see the outcome before you build the object, use `taken()` and `left()`. They list the differences that go in and the ones that don't.
+
+## Lists
+
+- **The order doesn't matter** in a list of objects, or in a `list<string>`. Only what's in it counts.
+- **`string[]` is compared as one value**, with its order and its keys. The keys could mean something there, as in `['nl' => 'Ja', 'en' => 'Yes']`. The same goes for `array<string, string>`.
+- **Numbers stay as they are.** If your orders are numbered by their id, as in `[10 => $order]`, they still are after a merge. If two items have the same number, the new one gets the next free number.
+- **Text keys are refused** in a list of objects or a `list<string>`, with an `UnreadableValue` error. A difference in those keys wouldn't show.
+
+## Classes that extend another one
+
+Suppose a property is an `Animal`, and the object in it is a `Dog`. Then everything that a `Dog` has is compared.
+
+If one side has a `Dog` and the other a `Cat`, that's one difference: the whole animal. You keep one or take the other.
 
 ## Classes it can't read
 
 The package doesn't guess. It throws `CannotDescribe`, with the name of the class, when:
 
-- the constructor has no public properties,
+- the constructor has no properties,
+- a public property isn't in the constructor,
 - a property is `mixed`, or has more than one type (`?string` is fine, `int|string` isn't),
 - an array doesn't say what's in it, or names a class that doesn't exist,
 - an enum has no stored values.
 
-Two things only matter when you merge. The package then builds a new object, and throws `CannotDescribe` when it can't do that without losing something:
-
-- a list has text keys, such as `['first' => $order]`,
-- an object inside yours is of a class that extends the declared one, and its constructor asks for something else than its properties.
-
 For such a class you can [tell the package what to compare](extending.md#describe-a-class-it-cant-read).
+
+## What it can't build
+
+A merge builds a new object with the constructor of your class. It throws `CannotDescribe` when that object wouldn't be right:
+
+- the constructor changes a value that it gets, for example euros to cents. The value would be changed twice,
+- the constructor is private, or asks for something that isn't a property.
+
+A private or protected property that isn't in the constructor isn't compared, and a merged object doesn't get its value.
