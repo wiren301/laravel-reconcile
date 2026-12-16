@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile\Log;
 
+use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\Factory as Auth;
 use Illuminate\Contracts\Container\Container;
@@ -11,6 +12,9 @@ use Illuminate\Support\Carbon;
 use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Eloquent\CastTypes;
+use IonDonos\Reconcile\Eloquent\ConnectionName;
+use IonDonos\Reconcile\Eloquent\LogsChanges;
+use IonDonos\Reconcile\Eloquent\MergeResult;
 use IonDonos\Reconcile\Eloquent\ModelDescriber;
 use IonDonos\Reconcile\Eloquent\SchemaCache;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
@@ -30,6 +34,9 @@ final class ChangeRecorder
     /** @var WeakMap<Model, true> */
     private WeakMap $saving;
 
+    /** @var list<array{class-string<Model>, string, int|string|null}> */
+    private array $merging = [];
+
     public function __construct(
         private readonly Container $app,
         private readonly ModelDescriber $describer,
@@ -37,6 +44,11 @@ final class ChangeRecorder
         private readonly Sameness $sameness,
     ) {
         $this->saving = new WeakMap;
+    }
+
+    public static function isLogged(Model $model): bool
+    {
+        return in_array(LogsChanges::class, class_uses_recursive($model), true);
     }
 
     /**
@@ -71,8 +83,54 @@ final class ChangeRecorder
         unset($this->saving[$model]);
     }
 
+    /**
+     * Leaves out the entries of both records while they merge: recordMerge() gives each of them one, with all that changed.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $merge
+     * @return T
+     */
+    public function during(Model $keep, Model $other, Closure $merge): mixed
+    {
+        // A listener can start another merge in the middle of this one.
+        $outer = $this->merging;
+        $this->merging = [...$outer, $this->identify($keep), $this->identify($other)];
+
+        try {
+            return $merge();
+        } finally {
+            $this->merging = $outer;
+        }
+    }
+
+    /**
+     * @param  Model  $kept  as it is now
+     * @param  array<array-key, mixed>  $keptBefore  as stored
+     * @param  Model|null  $other  as it is now, or null when the merge deleted it for good
+     * @param  array<array-key, mixed>  $otherBefore  as stored
+     */
+    public function recordMerge(Model $kept, array $keptBefore, ?Model $other, array $otherBefore, MergeResult $result): void
+    {
+        $this->write($kept, LogEvent::Merged, $this->differences($kept, $keptBefore, $kept->getAttributes()), [
+            'from' => LogValue::key($result->retiredKey),
+            'moved' => $this->readable($result->moved),
+            'leftBehind' => $this->readable($result->leftBehind),
+            'deleted' => $this->readable($result->deleted),
+            'retired' => $result->retired->value,
+        ]);
+
+        $retired = $other ?? (clone $kept)->setRawAttributes($otherBefore, true);
+        $changes = $other === null ? [$this->values($retired, $otherBefore), []] : $this->differences($other, $otherBefore, $other->getAttributes());
+        $this->write($retired, LogEvent::Merged, $changes, ['into' => LogValue::key($result->keptKey), 'retired' => $result->retired->value]);
+    }
+
     public function record(LogEvent $event, Model $model): void
     {
+        if (in_array($this->identify($model), $this->merging, true)) {
+            return;
+        }
+
         [$old, $new] = match ($event) {
             LogEvent::Created => [[], $this->values($model, $this->written($model, array_keys($model->getAttributes())))],
             LogEvent::Updated => $this->differences($model, $model->getRawOriginal(), $this->written($model, array_keys($model->getChanges()))),
@@ -89,7 +147,35 @@ final class ChangeRecorder
             throw InvalidConfiguration::unknownKey($model::class, $model->getKeyName());
         }
 
-        $this->app->make(ChangeLog::class)->write($model, new LogEntry($event, $old, $new, Carbon::now()->toDateTimeImmutable(), $this->by()));
+        $this->write($model, $event, [$old, $new]);
+    }
+
+    /**
+     * @param  array{array<string, mixed>, array<string, mixed>}  $changes  the old and the new values
+     * @param  array<string, mixed>|null  $merge
+     */
+    private function write(Model $model, LogEvent $event, array $changes, ?array $merge = null): void
+    {
+        $this->app->make(ChangeLog::class)->write($model, new LogEntry($event, $changes[0], $changes[1], Carbon::now()->toDateTimeImmutable(), $this->by(), $merge));
+    }
+
+    /**
+     * @return array{class-string<Model>, string, int|string|null}
+     */
+    private function identify(Model $model): array
+    {
+        return [$model::class, ConnectionName::withoutSuffix($this->schema->connectionName($model)), LogValue::key($model->getKey())];
+    }
+
+    /**
+     * Row keys as JSON can hold them.
+     *
+     * @param  array<array-key, mixed>  $rows
+     * @return array<array-key, mixed>
+     */
+    private function readable(array $rows): array
+    {
+        return array_map(fn (mixed $row): mixed => is_array($row) ? $this->readable($row) : LogValue::key($row), $rows);
     }
 
     /**

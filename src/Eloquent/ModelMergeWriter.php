@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Core\Choice;
 use IonDonos\Reconcile\Exceptions\CannotMerge;
 use IonDonos\Reconcile\Exceptions\MergeBlocked;
+use IonDonos\Reconcile\Log\ChangeRecorder;
 
 /**
  * Writes a merge in one transaction. Whatever stops it rolls all of it back.
@@ -21,6 +22,7 @@ final readonly class ModelMergeWriter
         private ModelDescriber $describer,
         private OverlapInspector $overlaps,
         private RowReader $reader,
+        private ChangeRecorder $recorder,
     ) {}
 
     /**
@@ -30,14 +32,16 @@ final readonly class ModelMergeWriter
     public function write(Model $model, int|string $keepKey, int|string $otherKey, Reconciliation $settings, Closure $check): MergeResult
     {
         $this->readSchema($model, $settings);
+        ChangeRecorder::isLogged($model) ? $this->recorder->prepare($model) : null;
 
         return $model->getConnection()->transaction(function () use ($model, $keepKey, $otherKey, $check): MergeResult {
             $records = $this->read($model, $keepKey, $otherKey);
-
-            return $this->merge($check(
+            $work = $check(
                 $records[$keepKey] ?? throw CannotMerge::notStored($model::class, $keepKey, $otherKey, 'kept'),
                 $records[$otherKey] ?? throw CannotMerge::notStored($model::class, $keepKey, $otherKey, 'other'),
-            ));
+            );
+
+            return $this->recorder->during($work->keep, $work->other, fn (): MergeResult => $this->merge($work));
         });
     }
 
@@ -88,6 +92,7 @@ final readonly class ModelMergeWriter
             throw MergeBlocked::because($work->preview->conflicts);
         }
 
+        [$keepBefore, $otherBefore] = [$work->keep->getRawOriginal(), $work->other->getRawOriginal()];
         $taken = array_keys($work->preview->fieldChoices, Choice::Take->value, true);
         $before = $this->stored($work->keep, $taken);
 
@@ -121,6 +126,11 @@ final readonly class ModelMergeWriter
             $work->settings->retirement() ?? Retire::SoftDelete,
         );
         $retired = $records[$work->otherKey] ?? $deleted;
+
+        if (ChangeRecorder::isLogged($kept)) {
+            $this->recorder->recordMerge($kept, $keepBefore, $records[$work->otherKey] ?? null, $otherBefore, $result);
+        }
+
         $work->keep->getConnection()->afterCommit(fn () => RecordsMerged::dispatch($kept, $retired, $result));
 
         return $result;

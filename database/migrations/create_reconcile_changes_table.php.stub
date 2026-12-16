@@ -10,9 +10,9 @@ return new class extends Migration
     {
         Schema::create('reconcile_changes', function (Blueprint $table) {
             $table->id();
-            // Keys are text, so that numbers, UUIDs and ULIDs all fit.
             $table->string('record_type');
-            $table->string('record_id');
+            // Text, so that numbers, UUIDs and ULIDs all fit. MySQL would take the keys aB and Ab for the same one.
+            $table->string('record_id')->collation(in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true) ? 'utf8mb4_bin' : null);
             $table->string('event', 20);
             $table->json('old')->nullable();
             $table->json('new')->nullable();
