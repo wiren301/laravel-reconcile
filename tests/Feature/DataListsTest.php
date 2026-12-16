@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Pagination\CursorPaginator;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
@@ -7,7 +8,7 @@ use IonDonos\Reconcile\Core\Choice;
 use IonDonos\Reconcile\Core\FieldType;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Facades\Reconcile;
-use IonDonos\Reconcile\Tests\Fixtures\Data\ListsInfo;
+use IonDonos\Reconcile\Tests\Fixtures\Data\HasOrders;
 use IonDonos\Reconcile\Tests\Fixtures\Data\OrderInfo;
 use Spatie\LaravelData\Attributes\DataCollectionOf;
 use Spatie\LaravelData\Data;
@@ -15,26 +16,6 @@ use Spatie\LaravelData\DataCollection;
 use Spatie\LaravelData\Lazy;
 use Spatie\LaravelData\Optional;
 use Spatie\LaravelData\PaginatedDataCollection;
-
-/**
- * @param  array<string, mixed>  $lists
- */
-function lists(array $lists = []): ListsInfo
-{
-    $info = new ListsInfo(new DataCollection(OrderInfo::class, []), [], new Collection, []);
-    $info->optional = [];
-
-    foreach ($lists as $name => $list) {
-        $info->{$name} = $list;
-    }
-
-    return $info;
-}
-
-function orderInfo(int $id, string $status): OrderInfo
-{
-    return new OrderInfo($id, $status, Optional::create());
-}
 
 /**
  * @return list<string>
@@ -71,6 +52,25 @@ it('pairs the items of a list by their key, however the list is declared', funct
     'a Collection with an attribute' => ['laravel', fn (array $orders) => new Collection($orders)],
     '@param on the constructor' => ['onConstructor', fn (array $orders) => $orders],
 ]);
+
+it('builds the kind of list that the property is declared as', function (string $name, Closure $given, string $kind) {
+    $lazy = fn (int $id) => lists([$name => Lazy::create(fn () => $given([orderInfo($id, 'open')]))]);
+    $merged = Reconcile::merge($lazy(1), $lazy(2))->result()->{$name};
+    expect(get_debug_type($merged))->toBe($kind)->and(orderInfos($merged))->toBe(['1 open', '2 open']);
+})->with([
+    'a Collection for an array' => ['lazyArray', fn (array $orders) => new Collection($orders), 'array'],
+    'an array for a Collection' => ['lazy', fn (array $orders) => $orders, Collection::class],
+    'a DataCollection for an array' => ['lazyArray', fn (array $orders) => new DataCollection(OrderInfo::class, $orders), 'array'],
+    'a Collection for one of another class' => ['lazyEloquent', fn (array $orders) => new Collection($orders), EloquentCollection::class],
+    'a Collection of a class that fits' => ['lazy', fn (array $orders) => new EloquentCollection($orders), EloquentCollection::class],
+    'a Collection for a DataCollection' => ['lazyData', fn (array $orders) => new Collection($orders), DataCollection::class],
+]);
+
+it('reads what a list holds from the place where it is written', function () {
+    expect(Reconcile::shape(DocumentedChildInfo::class)->field('orders')->shape->name)->toBe(OrderInfo::class)
+        ->and(Reconcile::shape(GrandchildInfo::class)->field('orders')->shape->name)->toBe(OrderInfo::class)
+        ->and(Reconcile::shape(TraitInfo::class)->field('orders')->shape->name)->toBe(OrderInfo::class);
+});
 
 it('builds a plain list from a lazy one that gets another item', function () {
     $lazy = fn (OrderInfo ...$orders) => Lazy::create(fn () => new Collection($orders));
@@ -109,6 +109,12 @@ describe('a list that is not given', function () {
 it('compares a list of plain values as a set', function () {
     $merge = Reconcile::merge(lists(['tags' => ['vip']]), lists(['tags' => ['news', 'vip']]));
     expect(kinds($merge->changes()))->toBe(['tags[news]' => 'added'])->and($merge->result()->tags)->toBe(['vip', 'news']);
+});
+
+it('fills in a list of plain values that was not given', function () {
+    $merge = Reconcile::merge(lists(['optionalTags' => Optional::create()]), lists(['optionalTags' => ['news', 'vip']]));
+    expect(kinds($merge->changes()))->toBe(['optionalTags[news]' => 'added', 'optionalTags[vip]' => 'added'])
+        ->and($merge->result()->optionalTags)->toBe(['news', 'vip']);
 });
 
 it('finds a value that comes in on an item both sides have', function () {
@@ -192,3 +198,28 @@ final class NullableItemsInfo extends Data
 {
     public function __construct(/** @var list<?OrderInfo> */ public array $orders) {}
 }
+
+class UndocumentedInfo extends Data
+{
+    public array $orders = [];
+}
+
+/**
+ * @property OrderInfo[] $orders
+ */
+final class DocumentedChildInfo extends UndocumentedInfo {}
+
+final class TraitInfo extends Data
+{
+    use HasOrders;
+}
+
+/**
+ * @property OrderInfo[] $orders
+ */
+class DocumentedParentInfo extends Data
+{
+    public array $orders = [];
+}
+
+final class GrandchildInfo extends DocumentedParentInfo {}

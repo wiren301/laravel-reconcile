@@ -31,30 +31,23 @@ final class DocTypes
      */
     public function documented(ReflectionProperty $property, ReflectionClass $class): ?Type
     {
-        $factory = DocBlockFactory::createInstance();
-        $comment = $property->getDocComment();
+        $name = $property->getName();
+        $places = [
+            ['var', $property, $this->writtenIn($property->getDeclaringClass(), $property)],
+            ['param', $class->getConstructor(), $class->getConstructor()],
+            ['property', $class, $class],
+            ['property', $property->getDeclaringClass(), $property->getDeclaringClass()],
+        ];
 
-        if ($comment !== false) {
-            $context = (new ContextFactory)->createFromReflector($property->getDeclaringClass());
+        foreach ($places as [$tagName, $place, $namespace]) {
+            $comment = $place?->getDocComment() ?? false;
 
-            foreach ($factory->create($comment, $context)->getTagsByName('var') as $tag) {
-                if ($tag instanceof Var_ && (in_array($tag->getVariableName(), [null, ''], true) || $tag->getVariableName() === $property->getName())) {
-                    return $tag->getType();
-                }
-            }
-        }
-
-        foreach ([['param', $class->getConstructor()], ['property', $property->getDeclaringClass()]] as [$name, $documenting]) {
-            $comment = $documenting?->getDocComment() ?? false;
-
-            if ($documenting === null || $comment === false) {
+            if ($comment === false || $namespace === null) {
                 continue;
             }
 
-            $declaring = $documenting instanceof ReflectionClass ? $documenting : $documenting->getDeclaringClass();
-
-            foreach ($factory->create($comment, (new ContextFactory)->createFromReflector($declaring))->getTagsByName($name) as $tag) {
-                if (($tag instanceof Param || $tag instanceof Property) && $tag->getVariableName() === $property->getName()) {
+            foreach (DocBlockFactory::createInstance()->create($comment, (new ContextFactory)->createFromReflector($namespace))->getTagsByName($tagName) as $tag) {
+                if ($tag instanceof Var_ || (($tag instanceof Param || $tag instanceof Property) && $tag->getVariableName() === $name)) {
                     return $tag->getType();
                 }
             }
@@ -64,36 +57,47 @@ final class DocTypes
     }
 
     /**
-     * The item type when the documented type is a list: `list<T>`, `T[]`, `array<int, T>` or `Collection<int, T>`.
+     * PHP says that a class declares the properties of its traits, but the names in a doc comment are those of the trait.
+     *
+     * @param  ReflectionClass<object>  $class
+     * @return ReflectionClass<object>
+     */
+    private function writtenIn(ReflectionClass $class, ReflectionProperty $property): ReflectionClass
+    {
+        foreach ($class->getTraits() as $trait) {
+            if ($trait->hasProperty($property->getName())) {
+                return $this->writtenIn($trait, $property);
+            }
+        }
+
+        return $class;
+    }
+
+    /**
+     * The item type when the documented type is a list: `list<T>`, `array<int, T>` or `Collection<int, T>`. Without a type
+     * for the key, as in `T[]`, it is one when it holds objects, as the keys of `string[]` can mean something.
      */
     public function listItem(?Type $type): ?Type
     {
         if ($type instanceof Compound) {
-            $others = array_values(array_filter(iterator_to_array($type), fn (Type $part): bool => ! $part instanceof Null_ && ! $this->isWrapper($part)));
-            $type = count($others) === 1 ? $others[0] : null;
+            $others = array_filter(iterator_to_array($type), fn (Type $part): bool => ! $part instanceof Null_ && ! $this->isWrapper($part));
+            $items = array_map($this->listItem(...), array_values($others));
+
+            return count(array_unique(array_map(strval(...), $items))) === 1 ? $items[0] : null;
         }
 
-        if ($type instanceof AbstractList) {
-            $key = $type->getOriginalKeyType();
+        [$key, $item] = match (true) {
+            $type instanceof AbstractList => [$type->getOriginalKeyType(), $type->getValueType()],
+            $type instanceof Generic && count($type->getTypes()) === 1 => [null, $type->getTypes()[0]],
+            $type instanceof Generic && count($type->getTypes()) === 2 => $type->getTypes(),
+            default => [null, null],
+        };
 
-            return $key === null || $key instanceof Integer ? $type->getValueType() : null;
-        }
-
-        if ($type instanceof Generic) {
-            $types = $type->getTypes();
-
-            return match (count($types)) {
-                1 => $types[0],
-                2 => $types[0] instanceof Integer ? $types[1] : null,
-                default => null,
-            };
-        }
-
-        return null;
+        return $key instanceof Integer || ($key === null && $item instanceof Object_) ? $item : null;
     }
 
     /**
-     * The names of all classes in a type, also the ones deep inside it.
+     * Also the ones deep inside the type.
      *
      * @return list<string>
      */

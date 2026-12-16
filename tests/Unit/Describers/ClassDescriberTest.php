@@ -167,11 +167,11 @@ describe('a name in the doc comment of a list', function () {
         (new ReflectionClass(DocumentedTypesData::class))->getProperties(),
     ), ['texts', 'filled', 'classes', 'numbers', 'range', 'brackets'])));
 
-    it('can be written with brackets, or without the type of the key', function (object $object) {
+    it('can be written with brackets, or without the type of the key, when it holds objects', function (object $object) {
         $shape = (new ClassDescriber)->shape($object::class);
         expect($shape->field('orders')->type)->toBe(FieldType::RecordList)
             ->and($shape->field('orders')->shape->name)->toBe(OrderData::class)
-            ->and($shape->field('tags')->type)->toBe(FieldType::ValueList);
+            ->and($shape->field('tags')->type)->toBe(FieldType::Json);
     })->with([
         'brackets' => [new class([], [])
         {
@@ -237,6 +237,15 @@ it('stops on a list of records it cannot rebuild, instead of leaving items out',
     'an item is no snapshot' => [['orders' => [['id' => 1]]], ['orders' => []], 'array'],
     'a taken item is no snapshot' => [['orders' => []], ['orders' => [], 'added' => new OrderData(2, 'open')], OrderData::class],
 ]);
+
+it('stops on a taken item that the other list does not have', function (array $path) {
+    $describer = new ClassDescriber;
+    $orders = $describer->shape(CustomerData::class)->field('orders');
+    $customer = $describer->snapshot(customerData(orders: [new OrderData(1, 'open')]));
+    $taken = new Change(['orders', new ItemKey([2]), ...$path], ChangeKind::Added, null, $describer->snapshot(new OrderData(2, 'open')), $orders);
+    $plan = MergePlan::make($customer, $customer, new ChangeSet([$taken]), new FillBlanks, new Sameness);
+    expect(fn () => $describer->rebuild($plan))->toThrow(CannotDescribe::class, 'cannot describe orders, a taken item is not in the other list');
+})->with(['the whole item' => [[]], 'a value in it' => [['status']]]);
 
 it('stops on a list of values it cannot rebuild, instead of dropping the kept ones', function () {
     $describer = new ClassDescriber;

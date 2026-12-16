@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use IonDonos\Reconcile\Attributes\Key;
 use IonDonos\Reconcile\Core\Choice;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
@@ -15,9 +16,12 @@ use IonDonos\Reconcile\Tests\Fixtures\Data\NoConstructorInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Data\OrderInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Data\PriceInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
+use Spatie\LaravelData\Attributes\AutoWhenLoadedLazy;
 use Spatie\LaravelData\Attributes\Computed;
+use Spatie\LaravelData\Attributes\DataCollectionOf;
 use Spatie\LaravelData\Attributes\Hidden;
 use Spatie\LaravelData\Data;
+use Spatie\LaravelData\DataCollection;
 use Spatie\LaravelData\Lazy;
 use Spatie\LaravelData\Optional;
 
@@ -162,6 +166,55 @@ describe('a lazy value', function () {
     ]);
 });
 
+describe('a relation that is not loaded', function () {
+    it('gives an error that says which value it is', function () {
+        $customer = Customer::create(['name' => 'Jan']);
+        expect(fn () => Reconcile::diff(LoadedOrdersInfo::from($customer), LoadedOrdersInfo::from($customer)))->toThrow(function (UnreadableValue $e) {
+            expect($e->getMessage())->toContain(LoadedOrdersInfo::class, 'the lazy value at orders could not be fetched')
+                ->and($e->getPrevious())->not->toBeNull();
+        });
+    });
+
+    it('is compared once it is loaded', function () {
+        $customer = Customer::create(['name' => 'Jan']);
+        $customer->orders()->create(['status' => 'open']);
+        $before = LoadedOrdersInfo::from($customer->load('orders'));
+        $customer->orders()->update(['status' => 'paid']);
+        expect(paths(Reconcile::diff($before, LoadedOrdersInfo::from($customer->fresh()->load('orders')))))->toBe(['orders[1].status']);
+    });
+});
+
+it('fetches a lazy list once', function () {
+    $fetched = 0;
+    $make = function (int $id) use (&$fetched): LazyListInfo {
+        return new LazyListInfo(Lazy::create(function () use ($id, &$fetched): Collection {
+            $fetched++;
+
+            return new Collection([orderInfo($id, 'open')]);
+        }));
+    };
+    $merged = Reconcile::merge($make(1), $make(2))->result();
+    expect($merged->orders)->toEqual([orderInfo(1, 'open'), orderInfo(2, 'open')])->and($fetched)->toBe(2);
+});
+
+it('compares a promoted property that is not public', function () {
+    $merge = Reconcile::merge(new PrivateInfo('Jan', 'a'), new PrivateInfo('Jan', 'b'));
+    expect(paths($merge->changes()))->toBe(['code'])
+        ->and($merge->pick('code', Choice::Take)->result())->toEqual(new PrivateInfo('Jan', 'b'));
+});
+
+it('refuses a Data object in an array that is compared as a whole', function (Closure $value) {
+    $make = fn (string $city): MixedInfo => new MixedInfo($value(new AddressInfo('Main 1', $city)));
+    expect(fn () => Reconcile::diff($make('Gouda'), $make('Delft')))->toThrow(CannotDescribe::class, 'cannot describe more, it holds '.AddressInfo::class);
+})->with([
+    'in it' => [fn (AddressInfo $address) => ['home' => $address]],
+    'deeper in it' => [fn (AddressInfo $address) => ['home' => [1, ['at' => $address]]]],
+    'in a Collection in it' => [fn (AddressInfo $address) => ['home' => new Collection([$address])]],
+    'in an object in it' => [fn (AddressInfo $address) => ['home' => (object) ['at' => $address]]],
+    'in an ArrayObject in it' => [fn (AddressInfo $address) => ['home' => new ArrayObject([$address])]],
+    'in a DataCollection in it' => [fn (AddressInfo $address) => ['home' => new DataCollection(AddressInfo::class, [$address])]],
+]);
+
 it('does not cast a value for a second time', function () {
     $merge = Reconcile::merge(PriceInfo::from(['cents' => 12, 'currency' => null]), PriceInfo::from(['cents' => 15, 'currency' => 'EUR']));
     expect($merge->changes()->find('cents')->old)->toBe(1200)
@@ -266,6 +319,31 @@ it('builds a class whose constructor sets a property of the same name', function
     };
     expect(Reconcile::merge($make('Jan', null), $make('Piet', 'Gouda'))->result())->toEqual($make('Jan', 'Gouda'));
 });
+
+final class LoadedOrdersInfo extends Data
+{
+    public function __construct(#[AutoWhenLoadedLazy, DataCollectionOf(OrderStatusInfo::class)] public Lazy|array $orders) {}
+}
+
+final class OrderStatusInfo extends Data
+{
+    public function __construct(#[Key] public int $id, public string $status) {}
+}
+
+final class LazyListInfo extends Data
+{
+    public function __construct(#[DataCollectionOf(OrderInfo::class)] public Lazy|array $orders) {}
+}
+
+final class PrivateInfo extends Data
+{
+    public function __construct(public string $name, private string $code) {}
+}
+
+final class MixedInfo extends Data
+{
+    public function __construct(/** @var array<string, mixed> */ public array $more) {}
+}
 
 final class CustomerInfo extends Data
 {

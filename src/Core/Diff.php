@@ -76,7 +76,7 @@ final class Diff
             }
         }
 
-        if ($old instanceof Snapshot && $new instanceof Snapshot) {
+        if ($old instanceof Snapshot && $new instanceof Snapshot && $old->shape->name === $new->shape->name) {
             $this->walk($old, $new, $path, $class, $changes);
         } elseif ($old !== null || $new !== null) {
             $changes[] = new Change($path, $kind, $old, $new, $field);
@@ -94,10 +94,14 @@ final class Diff
         $after = $this->index($item, $new, $class, $path);
 
         foreach ($before as $id => [$key, $snapshot]) {
-            if (isset($after[$id])) {
-                $this->walk($snapshot, $after[$id][1], [...$path, $key], $class, $changes);
-            } else {
+            $new = $after[$id][1] ?? null;
+
+            if ($new === null) {
                 $changes[] = new Change([...$path, $key], ChangeKind::Removed, $snapshot, null, $field);
+            } elseif ($new->shape->name !== $snapshot->shape->name) {
+                $changes[] = new Change([...$path, $key], ChangeKind::Changed, $snapshot, $new, $field);
+            } else {
+                $this->walk($snapshot, $new, [...$path, $key], $class, $changes);
             }
         }
 

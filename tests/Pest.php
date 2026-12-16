@@ -4,6 +4,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
@@ -26,6 +27,8 @@ use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
+use IonDonos\Reconcile\Tests\Fixtures\Data\ListsInfo;
+use IonDonos\Reconcile\Tests\Fixtures\Data\OrderInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Parcel;
@@ -35,6 +38,8 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Video;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
 use IonDonos\Reconcile\Tests\TestCase;
+use Spatie\LaravelData\DataCollection;
+use Spatie\LaravelData\Optional;
 
 uses(TestCase::class)->in('Feature');
 
@@ -367,3 +372,22 @@ dataset('rows and keys', [
 ]);
 
 dataset('naming order', ['in this order' => [false], 'turned around' => [true]]);
+
+/**
+ * @param  array<string, mixed>  $lists
+ */
+function lists(array $lists = []): ListsInfo
+{
+    $info = new ListsInfo(new DataCollection(OrderInfo::class, []), [], new Collection, []);
+
+    foreach ($lists as $name => $list) {
+        $info->{$name} = $list;
+    }
+
+    return $info;
+}
+
+function orderInfo(int $id, string $status): OrderInfo
+{
+    return new OrderInfo($id, $status, Optional::create());
+}

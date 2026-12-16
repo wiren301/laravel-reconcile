@@ -73,21 +73,6 @@ it('can leave an added item out and reports taken and left', function () {
     expect($merge->result()->orders)->toBe([])->and(paths($merge->left()))->toBe(['orders[1]'])->and($merge->taken()->isEmpty())->toBeTrue();
 });
 
-it('compares lists with text keys, but does not build a new one that would lose them', function (array $keep, array $other) {
-    $merge = Reconcile::merge(customerData(orders: $keep), customerData(orders: $other));
-    expect(kinds($merge->changes()))->toBe(['orders[2]' => 'added'])
-        ->and(fn () => $merge->result())->toThrow(CannotDescribe::class, 'orders')
-        ->and($merge->pick('orders[2]', Choice::Leave)->result()->orders)->toBe($keep);
-})->with([
-    'in the kept one' => [fn () => ['first' => new OrderData(1, 'open')], fn () => [new OrderData(1, 'open'), new OrderData(2, 'open')]],
-    'in the other one' => [fn () => [new OrderData(1, 'open')], fn () => ['first' => new OrderData(1, 'open'), 'second' => new OrderData(2, 'open')]],
-]);
-
-it('does not build a new list of values that would lose text keys', function () {
-    $merge = Reconcile::merge(customerData(tags: ['first' => 'x']), customerData(tags: ['y', 'x']));
-    expect(fn () => $merge->result())->toThrow(CannotDescribe::class, 'tags');
-});
-
 it('refuses different classes and unknown classes', function () {
     expect(fn () => Reconcile::diff(customerData(), new AddressData('a', null)))->toThrow(ClassMismatch::class);
     expect(fn () => Reconcile::shape(Model::class))->toThrow(CannotDescribe::class);

@@ -2,8 +2,10 @@
 
 namespace IonDonos\Reconcile\Describers;
 
+use ArrayObject;
 use BackedEnum;
 use DateTimeInterface;
+use Error;
 use Illuminate\Database\Eloquent\Model;
 use IonDonos\Reconcile\Attributes\Key;
 use IonDonos\Reconcile\Core\Change;
@@ -23,8 +25,13 @@ use phpDocumentor\Reflection\Types\Integer;
 use phpDocumentor\Reflection\Types\Object_;
 use phpDocumentor\Reflection\Types\String_;
 use ReflectionClass;
+use ReflectionException;
+use Spatie\LaravelData\Contracts\BaseData;
 use Spatie\LaravelData\Lazy;
 use Spatie\LaravelData\Optional;
+use stdClass;
+use Throwable;
+use WeakMap;
 
 /** @internal */
 final class ClassDescriber implements Describer, Rebuilds
@@ -32,8 +39,14 @@ final class ClassDescriber implements Describer, Rebuilds
     /** @var array<class-string, Shape> */
     private array $shapes = [];
 
+    /** @var array<class-string, array<string, string>> the type of each property */
+    private array $types = [];
+
     /** @var list<class-string> */
     private array $describing = [];
+
+    /** @var WeakMap<Snapshot, array<string, mixed>> what the lazy values of a snapshot gave, as they can run a query */
+    private WeakMap $fetched;
 
     private readonly DocTypes $docTypes;
 
@@ -43,6 +56,7 @@ final class ClassDescriber implements Describer, Rebuilds
     {
         $this->docTypes = new DocTypes;
         $this->builder = new ObjectBuilder;
+        $this->fetched = new WeakMap;
     }
 
     public function supports(object|string $subject): bool
@@ -84,6 +98,7 @@ final class ClassDescriber implements Describer, Rebuilds
         try {
             foreach ($properties as $property) {
                 $fields[] = $field = $this->field($reflection, $property);
+                $this->types[$class][$field->name] = $property->type;
 
                 if ($property->property->getAttributes(Key::class) !== []) {
                     $this->guardKey($class, $field);
@@ -224,9 +239,8 @@ final class ClassDescriber implements Describer, Rebuilds
         $name = $property->property->getName();
 
         foreach ($property->documented === null ? [] : $this->docTypes->classesIn($property->documented) as $held) {
-            // As JSON it would be what laravel-data outputs, which leaves out lazy and hidden values.
             if (DataProperties::reads($held)) {
-                throw CannotDescribe::field($class->getName(), $name, sprintf('it holds %s, but not as a list like %s[]', $held, class_basename($held)));
+                throw $this->notAsList($class->getName(), $name, $held);
             }
         }
 
@@ -281,9 +295,14 @@ final class ClassDescriber implements Describer, Rebuilds
     {
         $values = [];
         $missing = [];
+        $fetched = [];
 
         foreach ($shape->fields as $field) {
-            $value = $this->given(StoredValue::of($subject, $shape->name, $field->name));
+            $value = PropertyValue::of($subject, $shape->name, $field->name);
+
+            if ($value instanceof Lazy) {
+                $value = $fetched[$field->name] = $this->fetch($shape, $field, $value);
+            }
 
             if ($value instanceof Optional) {
                 $missing[] = $field->name;
@@ -298,20 +317,58 @@ final class ClassDescriber implements Describer, Rebuilds
                     $this->items($shape, $field, $value),
                 ),
                 FieldType::ValueList => $this->items($shape, $field, $value),
+                FieldType::Json => $this->whole($shape, $field, $value),
                 default => $value,
             };
         }
 
-        return new Snapshot($shape, $values, $subject, missing: $missing);
+        $snapshot = new Snapshot($shape, $values, $subject, missing: $missing);
+        $this->fetched[$snapshot] = $fetched;
+
+        return $snapshot;
     }
 
-    private function given(mixed $stored): mixed
+    private function fetch(Shape $shape, Field $field, Lazy $value): mixed
     {
-        while ($stored instanceof Lazy) {
-            $stored = $stored->resolve();
+        while ($value instanceof Lazy) {
+            try {
+                $value = $value->resolve();
+            } catch (Throwable $reason) {
+                throw UnreadableValue::notFetched($shape->name, $field->name, $reason);
+            }
         }
 
-        return $stored;
+        return $value;
+    }
+
+    private function whole(Shape $shape, Field $field, mixed $value): mixed
+    {
+        $held = $this->dataIn($value);
+
+        return $held === null ? $value : throw $this->notAsList($shape->name, $field->name, $held::class);
+    }
+
+    private function dataIn(mixed $value): ?object
+    {
+        if ($value instanceof BaseData) {
+            return $value;
+        }
+
+        foreach ($value instanceof stdClass || $value instanceof ArrayObject ? (array) $value : ListValues::of($value) ?? [] as $item) {
+            $held = $this->dataIn($item);
+
+            if ($held !== null) {
+                return $held;
+            }
+        }
+
+        return null;
+    }
+
+    private function notAsList(string $class, string $name, string $held): CannotDescribe
+    {
+        // As JSON it would be what laravel-data outputs, which leaves out lazy and hidden values.
+        return CannotDescribe::field($class, $name, sprintf('it holds %s, but not as a list like %s[]', $held, class_basename($held)));
     }
 
     private function recordSnapshot(Shape $parent, Field $field, mixed $value): ?Snapshot
@@ -324,7 +381,25 @@ final class ClassDescriber implements Describer, Rebuilds
             throw UnreadableValue::for($parent->name, $field->name, FieldType::Record, $value);
         }
 
-        return $this->snapshotOf($field->shape, $value);
+        return $this->snapshotOf($this->shapeOf($value, $field->shape), $value);
+    }
+
+    /**
+     * The shape of the class of the object, which can have more to compare than the declared one it extends.
+     */
+    private function shapeOf(object $value, Shape $declared): Shape
+    {
+        if ($value::class === $declared->name) {
+            return $declared;
+        }
+
+        try {
+            return $this->shape($value::class);
+        } catch (CannotDescribe $reason) {
+            $known = array_map(fn (Field $field): string => $field->name, $declared->fields);
+
+            return array_diff(array_keys(get_object_vars($value)), $known) === [] ? $declared : throw $reason;
+        }
     }
 
     /**
@@ -332,12 +407,14 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function items(Shape $shape, Field $field, mixed $list): array
     {
-        return array_values(ListValues::of($list) ?? throw UnreadableValue::for($shape->name, $field->name, $field->type, $list));
+        $items = ListValues::of($list) ?? throw UnreadableValue::for($shape->name, $field->name, $field->type, $list);
+
+        return array_filter(array_keys($items), is_string(...)) === [] ? array_values($items) : throw UnreadableValue::textKeys($shape->name, $field->name);
     }
 
-    private function stored(Snapshot $snapshot, Field $field): mixed
+    private function listOf(Snapshot $snapshot, Field $field): mixed
     {
-        return StoredValue::of($this->sourceOf($snapshot), $snapshot->shape->name, $field->name);
+        return $this->fetched[$snapshot][$field->name] ?? PropertyValue::of($this->sourceOf($snapshot), $snapshot->shape->name, $field->name);
     }
 
     private function sourceOf(Snapshot $snapshot): object
@@ -350,17 +427,22 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function build(Snapshot $keep, Snapshot $other, array $taken, int $depth): object
     {
+        $source = $this->sourceOf($keep);
         $changed = [];
 
-        foreach ($keep->shape->fields as $field) {
-            $mine = array_values(array_filter($taken, fn (Change $change): bool => $change->segments[$depth] === $field->name));
+        try {
+            foreach ($keep->shape->fields as $field) {
+                $mine = array_values(array_filter($taken, fn (Change $change): bool => $change->segments[$depth] === $field->name));
 
-            if ($mine !== []) {
-                $changed[$field->name] = $this->rebuildField($field, $keep, $other, $mine, $depth);
+                if ($mine !== []) {
+                    $changed[$field->name] = $this->rebuildField($field, $keep, $other, $mine, $depth);
+                }
             }
-        }
 
-        return $this->builder->build($keep->shape, $this->sourceOf($keep), $changed);
+            return $this->builder->build($keep->shape, $source, $changed);
+        } catch (Error|ReflectionException $reason) {
+            throw CannotDescribe::notBuilt($source::class, $reason);
+        }
     }
 
     /**
@@ -370,7 +452,7 @@ final class ClassDescriber implements Describer, Rebuilds
     {
         foreach ($mine as $change) {
             if (count($change->segments) === $depth + 1) {
-                return $this->stored($other, $field);
+                return PropertyValue::raw($this->sourceOf($other), $other->shape->name, $field->name);
             }
         }
 
@@ -392,7 +474,7 @@ final class ClassDescriber implements Describer, Rebuilds
     {
         $itemShape = $field->shape ?? throw CannotDescribe::field($keep->shape->name, $field->name, 'it has no item shape');
         $inside = [];
-        $added = [];
+        $whole = [];
 
         foreach ($mine as $change) {
             $key = $change->segments[$depth + 1];
@@ -402,32 +484,42 @@ final class ClassDescriber implements Describer, Rebuilds
             }
 
             if (count($change->segments) === $depth + 2) {
-                $added[] = $change->new;
+                $whole[$key->id()] = $change->new;
             } else {
                 $inside[$key->id()][] = $change;
             }
         }
 
+        Snapshot::listOf($whole, $keep->shape->name, $field->name);
+        $snapshots = Snapshot::listOf($keep->value($field->name), $keep->shape->name, $field->name);
+        $numbers = array_keys(ListValues::of($this->listOf($keep, $field)) ?? []);
+        $others = ListValues::of($this->listOf($other, $field)) ?? [];
         $otherById = [];
+        $positions = [];
 
-        foreach (Snapshot::listOf($other->value($field->name), $keep->shape->name, $field->name) as $snapshot) {
-            $otherById[$this->idOf($itemShape, $snapshot, $keep, $field)] = $snapshot;
+        foreach (Snapshot::listOf($other->value($field->name), $keep->shape->name, $field->name) as $position => $snapshot) {
+            $id = $this->idOf($itemShape, $snapshot, $keep, $field);
+            $otherById[$id] = $snapshot;
+            $positions[$id] = $position;
+        }
+
+        if (array_diff_key($whole + $inside, $otherById) !== []) {
+            throw CannotDescribe::field($keep->shape->name, $field->name, 'a taken item is not in the other list');
         }
 
         $items = [];
 
-        foreach (Snapshot::listOf($keep->value($field->name), $keep->shape->name, $field->name) as $snapshot) {
+        foreach ($snapshots as $position => $snapshot) {
             $id = $this->idOf($itemShape, $snapshot, $keep, $field);
-            $items[] = isset($inside[$id], $otherById[$id])
-                ? $this->build($snapshot, $otherById[$id], $inside[$id], $depth + 2)
-                : $this->sourceOf($snapshot);
+            $items[$numbers[$position]] = match (true) {
+                isset($whole[$id]) => $this->sourceOf($otherById[$id]),
+                isset($inside[$id]) => $this->build($snapshot, $otherById[$id], $inside[$id], $depth + 2),
+                default => $this->sourceOf($snapshot),
+            };
+            unset($whole[$id]);
         }
 
-        foreach (Snapshot::listOf($added, $keep->shape->name, $field->name) as $snapshot) {
-            $items[] = $this->sourceOf($snapshot);
-        }
-
-        return $this->listLike($field, $keep, $other, $items);
+        return $this->newList($field, $keep, ListValues::add($items, $others, array_values(array_intersect_key($positions, $whole))));
     }
 
     /**
@@ -435,33 +527,33 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function rebuildValueList(Field $field, Snapshot $keep, Snapshot $other, array $mine, int $depth): mixed
     {
-        $values = $this->items($keep->shape, $field, $keep->value($field->name));
+        $added = [];
 
         foreach ($mine as $change) {
             if ($change->kind !== ChangeKind::Added || count($change->segments) !== $depth + 2) {
                 throw CannotDescribe::field($keep->shape->name, $change->path(), 'only an added value can be taken in a list of values');
             }
 
-            $values[] = $change->new;
+            $added[] = $change->new;
         }
 
-        return $this->listLike($field, $keep, $other, $values);
+        $values = $this->items($keep->shape, $field, $keep->value($field->name) ?? []);
+        $kept = array_combine(array_keys(ListValues::of($this->listOf($keep, $field)) ?? []), $values);
+        $others = ListValues::of($this->listOf($other, $field)) ?? [];
+        $positions = array_keys(array_filter($this->items($other->shape, $field, $other->value($field->name)), fn (mixed $value): bool => in_array($value, $added, true)));
+
+        return $this->newList($field, $keep, ListValues::add($kept, $others, $positions));
     }
 
     /**
-     * @param  list<mixed>  $items
+     * @param  array<array-key, mixed>  $items
      */
-    private function listLike(Field $field, Snapshot $keep, Snapshot $other, array $items): mixed
+    private function newList(Field $field, Snapshot $keep, array $items): mixed
     {
-        $lists = [$this->given($this->stored($keep, $field)), $this->given($this->stored($other, $field))];
+        $class = $keep->shape->name;
+        $list = ListValues::make($this->types[$class][$field->name] ?? 'array', $field->shape->name ?? '', $this->listOf($keep, $field), $items);
 
-        foreach ($lists as $list) {
-            if (array_filter(array_keys(ListValues::of($list) ?? []), is_string(...)) !== []) {
-                throw CannotDescribe::field($keep->shape->name, $field->name, 'its items have text keys, which a new list would lose');
-            }
-        }
-
-        return ListValues::like($keep->isMissing($field->name) ? $lists[1] : $lists[0], $items);
+        return ListValues::of($list) === $items ? $list : throw CannotDescribe::field($class, $field->name, 'a new list does not get the items it is built with');
     }
 
     private function idOf(Shape $itemShape, Snapshot $item, Snapshot $parent, Field $field): string

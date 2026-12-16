@@ -12,7 +12,6 @@ use phpDocumentor\Reflection\Types\Array_;
 use phpDocumentor\Reflection\Types\Object_;
 use ReflectionClass;
 use ReflectionNamedType;
-use ReflectionParameter;
 use ReflectionProperty;
 use ReflectionType;
 use ReflectionUnionType;
@@ -25,11 +24,7 @@ use Spatie\LaravelData\DataCollection;
 use Spatie\LaravelData\Lazy;
 use Spatie\LaravelData\Optional;
 
-/**
- * Reads a class of spatie/laravel-data, and is only used when that is installed.
- *
- * @internal
- */
+/** @internal */
 final readonly class DataProperties implements PropertyReader
 {
     public function __construct(private DocTypes $docTypes) {}
@@ -46,20 +41,21 @@ final readonly class DataProperties implements PropertyReader
 
     public function properties(ReflectionClass $class): array
     {
-        $parameters = array_map(
-            fn (ReflectionParameter $parameter): string => $parameter->getName(),
-            $class->getConstructor()?->getParameters() ?? [],
-        );
+        $candidates = $class->getProperties(ReflectionProperty::IS_PUBLIC);
+        $parameters = [];
 
-        foreach ($parameters as $name) {
-            if (StoredValue::property($class, $name) === null) {
-                throw CannotDescribe::field($class->getName(), $name, 'its constructor asks for it, but it is not a property');
+        foreach ($class->getConstructor()?->getParameters() ?? [] as $parameter) {
+            $parameters[] = $name = $parameter->getName();
+            $property = PropertyValue::property($class, $name) ?? throw CannotDescribe::field($class->getName(), $name, 'its constructor asks for it, but it is not a property');
+
+            if (! $property->isPublic()) {
+                $candidates[] = $property;
             }
         }
 
         $properties = [];
 
-        foreach ($class->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
+        foreach ($candidates as $property) {
             if ($property->isStatic() || ! $this->isCompared($class, $property)) {
                 continue;
             }

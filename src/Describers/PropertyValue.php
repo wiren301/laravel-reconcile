@@ -8,16 +8,36 @@ use ReflectionClass;
 use ReflectionProperty;
 
 /** @internal */
-final class StoredValue
+final class PropertyValue
 {
     /**
      * @param  string  $class  the class it is described as, which the object can extend
      */
     public static function of(object $subject, string $class, string $name): mixed
     {
-        $property = self::find($subject, $class, $name) ?? throw CannotDescribe::field($subject::class, $name, 'it has no such property');
+        return self::readable($subject, $class, $name)->getValue($subject);
+    }
 
-        return $property->isInitialized($subject) ? $property->getValue($subject) : throw UnreadableValue::notSet($subject::class, $name);
+    /**
+     * What is stored, where a `get` hook can show something else.
+     */
+    public static function raw(object $subject, string $class, string $name): mixed
+    {
+        $property = self::readable($subject, $class, $name);
+
+        return PHP_VERSION_ID >= 80400 ? $property->getRawValue($subject) : $property->getValue($subject);
+    }
+
+    public static function setRaw(object $subject, ReflectionProperty $property, mixed $value): void
+    {
+        // Only the class that declares a property can set it when it is private(set).
+        $declared = new ReflectionProperty($property->class, $property->getName());
+
+        if (PHP_VERSION_ID >= 80400) {
+            $declared->setRawValue($subject, $value);
+        } else {
+            $declared->setValue($subject, $value);
+        }
     }
 
     public static function find(object $subject, string $class, string $name): ?ReflectionProperty
@@ -42,5 +62,12 @@ final class StoredValue
         }
 
         return $class->hasProperty($name) ? $class->getProperty($name) : null;
+    }
+
+    private static function readable(object $subject, string $class, string $name): ReflectionProperty
+    {
+        $property = self::find($subject, $class, $name) ?? throw CannotDescribe::field($subject::class, $name, 'it has no such property');
+
+        return $property->isInitialized($subject) ? $property : throw UnreadableValue::notSet($subject::class, $name);
     }
 }

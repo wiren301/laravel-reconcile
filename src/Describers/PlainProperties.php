@@ -23,7 +23,7 @@ final readonly class PlainProperties implements PropertyReader
         $parameters = $class->getConstructor()?->getParameters() ?? [];
         $promoted = array_map(
             fn (ReflectionParameter $parameter): string => $parameter->getName(),
-            array_filter($parameters, fn (ReflectionParameter $parameter): bool => $parameter->isPromoted()),
+            array_filter($parameters, fn (ReflectionParameter $parameter): bool => $this->promoted($class, $parameter) !== null),
         );
 
         foreach ($class->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
@@ -41,20 +41,28 @@ final readonly class PlainProperties implements PropertyReader
     private function property(ReflectionClass $class, ReflectionParameter $parameter): ClassProperty
     {
         $name = $parameter->getName();
-
-        if (! $parameter->isPromoted()) {
-            throw CannotDescribe::field($class->getName(), $name, 'it is not a promoted constructor property');
-        }
-
-        $type = $parameter->getType();
+        $property = $this->promoted($class, $parameter) ?? throw CannotDescribe::field($class->getName(), $name, 'it is not a promoted constructor property');
+        $type = $property->getType();
 
         if (! $type instanceof ReflectionNamedType || $type->getName() === 'mixed') {
             throw CannotDescribe::field($class->getName(), $name, 'its type must be a single named type, not a union, intersection or mixed');
         }
 
-        $property = StoredValue::property($class, $name) ?? throw CannotDescribe::field($class->getName(), $name, 'it has no such property');
         $documented = ListValues::isList($type->getName()) ? $this->docTypes->documented($property, $class) : null;
 
         return new ClassProperty($property, $type->getName(), $type->allowsNull(), $documented);
+    }
+
+    /**
+     * The property that the parameter sets. A subclass can have its own version of one that is promoted in its parent, or
+     * its own constructor for it.
+     *
+     * @param  ReflectionClass<object>  $class
+     */
+    private function promoted(ReflectionClass $class, ReflectionParameter $parameter): ?ReflectionProperty
+    {
+        $property = PropertyValue::property($class, $parameter->getName());
+
+        return $parameter->isPromoted() || $property?->isPromoted() === true ? $property : null;
     }
 }

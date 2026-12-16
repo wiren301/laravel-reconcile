@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile\Tests\Fixtures\Data;
 
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
 use Spatie\LaravelData\Attributes\DataCollectionOf;
 use Spatie\LaravelData\Data;
@@ -20,10 +21,22 @@ final class ListsInfo extends Data
     public array $brackets = [];
 
     /** @var OrderInfo[]|Optional */
-    public array|Optional $optional;
+    public array|Optional $optional = [];
+
+    /** @var list<string>|Optional */
+    public array|Optional $optionalTags = [];
 
     /** @var Lazy|Collection<int, OrderInfo> */
     public Lazy|Collection $lazy;
+
+    /** @var Lazy|EloquentCollection<int, OrderInfo> */
+    public Lazy|EloquentCollection $lazyEloquent;
+
+    /** @var Lazy|OrderInfo[] */
+    public Lazy|array $lazyArray = [];
+
+    /** @var Lazy|DataCollection<int, OrderInfo> */
+    public Lazy|DataCollection $lazyData;
 
     public array $onClass = [];
 
@@ -41,10 +54,12 @@ final class ListsInfo extends Data
         #[DataCollectionOf(OrderInfo::class)]
         public Collection $laravel,
         public array $onConstructor,
-        /** @var string[] */
+        /** @var list<string> */
         public array $tags = [],
     ) {
         $this->lazy = new Collection;
+        $this->lazyEloquent = new EloquentCollection;
+        $this->lazyData = new DataCollection(OrderInfo::class, []);
         $this->documented = new DataCollection(OrderInfo::class, []);
     }
 }

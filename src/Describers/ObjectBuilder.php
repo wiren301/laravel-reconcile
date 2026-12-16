@@ -2,6 +2,7 @@
 
 namespace IonDonos\Reconcile\Describers;
 
+use IonDonos\Reconcile\Core\Field;
 use IonDonos\Reconcile\Core\Shape;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use ReflectionClass;
@@ -19,14 +20,14 @@ final class ObjectBuilder
     public function build(Shape $shape, object $kept, array $changed): object
     {
         $class = new ReflectionClass($kept);
-        $value = fn (string $name): mixed => array_key_exists($name, $changed) ? $changed[$name] : StoredValue::of($kept, $shape->name, $name);
+        $value = fn (string $name): mixed => array_key_exists($name, $changed) ? $changed[$name] : PropertyValue::raw($kept, $shape->name, $name);
         $arguments = [];
         $promoted = [];
 
         foreach ($class->getConstructor()?->getParameters() ?? [] as $parameter) {
             $name = $parameter->getName();
 
-            if (StoredValue::find($kept, $shape->name, $name) === null) {
+            if (PropertyValue::find($kept, $shape->name, $name) === null) {
                 throw CannotDescribe::field($class->getName(), $name, 'its constructor asks for it, but it is not a property');
             }
 
@@ -40,14 +41,16 @@ final class ObjectBuilder
         $built = $class->newInstanceArgs($arguments);
 
         foreach ($class->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
-            if (! in_array($property->getName(), $promoted, true) && $this->canBeSet($property) && $property->isInitialized($kept)) {
-                $property->setValue($built, $value($property->getName()));
+            $name = $property->getName();
+
+            if (! in_array($name, $promoted, true) && $this->canBeSet($property) && $property->isInitialized($kept)) {
+                PropertyValue::setRaw($built, $property, $value($name));
             }
         }
 
-        foreach ($shape->fields as $field) {
-            if (! in_array($field->name, $promoted, true) && StoredValue::of($built, $shape->name, $field->name) !== $value($field->name)) {
-                throw CannotDescribe::field($class->getName(), $field->name, 'a new object does not get the value it is built with');
+        foreach (array_unique([...array_keys($arguments), ...array_map(fn (Field $field): string => $field->name, $shape->fields)]) as $name) {
+            if (! $this->isSame(PropertyValue::raw($built, $shape->name, $name), $value($name))) {
+                throw CannotDescribe::field($class->getName(), $name, 'a new object does not get the value it is built with');
             }
         }
 
@@ -57,5 +60,18 @@ final class ObjectBuilder
     private function canBeSet(ReflectionProperty $property): bool
     {
         return ! $property->isStatic() && ! $property->isReadOnly() && ! DataProperties::isWorkedOut($property);
+    }
+
+    /**
+     * A constructor may make a new object of what it gets, as long as that object is equal.
+     */
+    private function isSame(mixed $a, mixed $b): bool
+    {
+        return match (true) {
+            $a === $b => true,
+            is_array($a) && is_array($b) => array_keys($a) === array_keys($b) && ! in_array(false, array_map($this->isSame(...), $a, $b), true),
+            is_object($a) && is_object($b) => $a == $b,
+            default => false,
+        };
     }
 }

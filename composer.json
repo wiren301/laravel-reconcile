@@ -19,6 +19,9 @@
         "pestphp/pest": "^4.0|^5.0",
         "spatie/laravel-data": "^4.23"
     },
+    "conflict": {
+        "spatie/laravel-data": "<4.23"
+    },
     "suggest": {
         "giggsey/libphonenumber-for-php": "Needed for the Phone rule.",
         "spatie/laravel-data": "To compare and merge its Data objects."
