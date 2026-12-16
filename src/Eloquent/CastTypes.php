@@ -45,6 +45,11 @@ final class CastTypes
         };
     }
 
+    public static function isEncrypted(string $cast): bool
+    {
+        return in_array(explode(':', strtolower($cast), 2)[0], ['encrypted', strtolower(AsEncryptedArrayObject::class), strtolower(AsEncryptedCollection::class)], true);
+    }
+
     /**
      * Built-in and enum casts go through the model; a custom cast's column, and any accessor, is read as stored.
      *

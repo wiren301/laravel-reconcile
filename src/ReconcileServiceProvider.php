@@ -12,6 +12,8 @@ use IonDonos\Reconcile\Describers\DescriberRegistry;
 use IonDonos\Reconcile\Eloquent\ModelDescriber;
 use IonDonos\Reconcile\Eloquent\SchemaCache;
 use IonDonos\Reconcile\Exceptions\InvalidConfiguration;
+use IonDonos\Reconcile\Log\ChangeLog;
+use IonDonos\Reconcile\Log\ChangeRecorder;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 
@@ -35,6 +37,16 @@ class ReconcileServiceProvider extends PackageServiceProvider
 
         $this->app->scoped(SchemaCache::class);
         $this->app->scoped(ModelDescriber::class);
+
+        $this->app->scoped(ChangeRecorder::class);
+
+        $this->app->scoped(ChangeLog::class, function (Application $app): ChangeLog {
+            /** @var string $configured */
+            $configured = config('reconcile.change_log');
+            $log = $app->make($configured);
+
+            return $log instanceof ChangeLog ? $log : throw InvalidConfiguration::notA('change_log', $configured, 'ChangeLog');
+        });
 
         $this->app->scoped(PickPolicy::class, function (Application $app): PickPolicy {
             /** @var string $configured */

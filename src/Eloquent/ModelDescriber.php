@@ -67,6 +67,14 @@ final class ModelDescriber implements Describer, SnapshotsPairs
         return $this->shapes[$class] ??= $this->describe(new $class);
     }
 
+    /**
+     * @return list<Field>
+     */
+    public function columnFields(Model $model): array
+    {
+        return $this->columnFields[$model::class] ??= $this->describeColumns($model);
+    }
+
     public function snapshot(object $subject): Snapshot
     {
         if (! $subject instanceof Model) {
@@ -204,14 +212,6 @@ final class ModelDescriber implements Describer, SnapshotsPairs
     private function relationFields(Model $model): array
     {
         return array_slice($this->shape($model::class)->fields, count($this->columnFields($model)));
-    }
-
-    /**
-     * @return list<Field>
-     */
-    private function columnFields(Model $model): array
-    {
-        return $this->columnFields[$model::class] ??= $this->describeColumns($model);
     }
 
     /**

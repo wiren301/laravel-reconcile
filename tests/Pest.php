@@ -36,12 +36,20 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Post;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Topic;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Video;
+use IonDonos\Reconcile\Tests\Fixtures\SpatieLogsActivity;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
 use IonDonos\Reconcile\Tests\TestCase;
 use Spatie\LaravelData\DataCollection;
 use Spatie\LaravelData\Optional;
 
 uses(TestCase::class)->in('Feature');
+
+// The trait moved between version 4 and 5 of spatie/laravel-activitylog.
+foreach (['Spatie\Activitylog\Models\Concerns\LogsActivity', 'Spatie\Activitylog\Traits\LogsActivity'] as $trait) {
+    if (trait_exists($trait) && ! trait_exists(SpatieLogsActivity::class, false)) {
+        class_alias($trait, SpatieLogsActivity::class);
+    }
+}
 
 function customerShape(): Shape
 {

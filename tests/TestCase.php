@@ -5,6 +5,7 @@ namespace IonDonos\Reconcile\Tests;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Foundation\Application;
 use IonDonos\Reconcile\ReconcileServiceProvider;
+use IonDonos\Reconcile\Tests\Fixtures\ArrayChangeLog;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Account;
 use IonDonos\Reconcile\Tests\Fixtures\Models\CastAddress;
 use IonDonos\Reconcile\Tests\Fixtures\Models\CastTag;
@@ -26,6 +27,7 @@ abstract class TestCase extends Orchestra
         Topic::$configure = null;
         CastAddress::$cityCast = null;
         CastTag::$roleCast = null;
+        ArrayChangeLog::$entries = [];
         Relation::morphMap([], false);
         Relation::requireMorphMap(false);
 

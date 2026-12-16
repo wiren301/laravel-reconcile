@@ -8,4 +8,6 @@ parameters:
     ignoreErrors:
         -
             identifier: trait.unused
-            path: src/Eloquent/Reconcilable.php
+            paths:
+                - src/Eloquent/LogsChanges.php
+                - src/Eloquent/Reconcilable.php
