@@ -3,6 +3,7 @@
 namespace IonDonos\Reconcile\Describers;
 
 use phpDocumentor\Reflection\DocBlock\Tags\Param;
+use phpDocumentor\Reflection\DocBlock\Tags\Property;
 use phpDocumentor\Reflection\DocBlock\Tags\Var_;
 use phpDocumentor\Reflection\DocBlockFactory;
 use phpDocumentor\Reflection\PseudoTypes\Generic;
@@ -12,6 +13,8 @@ use phpDocumentor\Reflection\Types\Compound;
 use phpDocumentor\Reflection\Types\ContextFactory;
 use phpDocumentor\Reflection\Types\Integer;
 use phpDocumentor\Reflection\Types\Null_;
+use phpDocumentor\Reflection\Types\Nullable;
+use phpDocumentor\Reflection\Types\Object_;
 use ReflectionClass;
 use ReflectionProperty;
 
@@ -22,7 +25,7 @@ final class DocTypes
     private const TYPE_WORDS = ['number', 'empty', 'noreturn', '__stringandstringable'];
 
     /**
-     * The documented type of a property: `@var` on it, else `@param` on the constructor.
+     * The documented type of a property: `@var` on it, else `@param` on the constructor, else `@property` on the class.
      *
      * @param  ReflectionClass<object>  $class
      */
@@ -41,18 +44,19 @@ final class DocTypes
             }
         }
 
-        $constructor = $class->getConstructor();
-        $comment = $constructor?->getDocComment() ?? false;
+        foreach ([['param', $class->getConstructor()], ['property', $property->getDeclaringClass()]] as [$name, $documenting]) {
+            $comment = $documenting?->getDocComment() ?? false;
 
-        if ($constructor === null || $comment === false) {
-            return null;
-        }
+            if ($documenting === null || $comment === false) {
+                continue;
+            }
 
-        $context = (new ContextFactory)->createFromReflector($constructor->getDeclaringClass());
+            $declaring = $documenting instanceof ReflectionClass ? $documenting : $documenting->getDeclaringClass();
 
-        foreach ($factory->create($comment, $context)->getTagsByName('param') as $tag) {
-            if ($tag instanceof Param && $tag->getVariableName() === $property->getName()) {
-                return $tag->getType();
+            foreach ($factory->create($comment, (new ContextFactory)->createFromReflector($declaring))->getTagsByName($name) as $tag) {
+                if (($tag instanceof Param || $tag instanceof Property) && $tag->getVariableName() === $property->getName()) {
+                    return $tag->getType();
+                }
             }
         }
 
@@ -65,7 +69,7 @@ final class DocTypes
     public function listItem(?Type $type): ?Type
     {
         if ($type instanceof Compound) {
-            $others = array_values(array_filter(iterator_to_array($type), fn (Type $part): bool => ! $part instanceof Null_));
+            $others = array_values(array_filter(iterator_to_array($type), fn (Type $part): bool => ! $part instanceof Null_ && ! $this->isWrapper($part)));
             $type = count($others) === 1 ? $others[0] : null;
         }
 
@@ -86,6 +90,30 @@ final class DocTypes
         }
 
         return null;
+    }
+
+    /**
+     * The names of all classes in a type, also the ones deep inside it.
+     *
+     * @return list<string>
+     */
+    public function classesIn(Type $type): array
+    {
+        $inner = match (true) {
+            $type instanceof Compound => iterator_to_array($type),
+            $type instanceof Generic => $type->getTypes(),
+            $type instanceof AbstractList => [$type->getValueType()],
+            $type instanceof Nullable => [$type->getActualType()],
+            default => [],
+        };
+        $name = $type instanceof Object_ && $type->getFqsen() !== null ? [ltrim((string) $type->getFqsen(), '\\')] : [];
+
+        return [...$name, ...array_merge(...array_map($this->classesIn(...), array_values($inner)))];
+    }
+
+    private function isWrapper(Type $type): bool
+    {
+        return $type instanceof Object_ && DataProperties::isWrapper(ltrim((string) $type->getFqsen(), '\\'));
     }
 
     /**

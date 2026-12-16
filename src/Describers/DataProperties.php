@@ -2,8 +2,14 @@
 
 namespace IonDonos\Reconcile\Describers;
 
+use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Contracts\Pagination\Paginator;
 use IonDonos\Reconcile\Attributes\Key;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
+use phpDocumentor\Reflection\Fqsen;
+use phpDocumentor\Reflection\Type;
+use phpDocumentor\Reflection\Types\Array_;
+use phpDocumentor\Reflection\Types\Object_;
 use ReflectionClass;
 use ReflectionNamedType;
 use ReflectionParameter;
@@ -11,8 +17,11 @@ use ReflectionProperty;
 use ReflectionType;
 use ReflectionUnionType;
 use Spatie\LaravelData\Attributes\Computed;
+use Spatie\LaravelData\Attributes\DataCollectionOf;
 use Spatie\LaravelData\Attributes\Hidden;
 use Spatie\LaravelData\Contracts\BaseData;
+use Spatie\LaravelData\Contracts\BaseDataCollectable;
+use Spatie\LaravelData\DataCollection;
 use Spatie\LaravelData\Lazy;
 use Spatie\LaravelData\Optional;
 
@@ -94,7 +103,7 @@ final readonly class DataProperties implements PropertyReader
     {
         $type = $property->getType();
         $types = $this->names($type);
-        $wrappers = array_filter($types, $this->isWrapper(...));
+        $wrappers = array_filter($types, self::isWrapper(...));
         $own = array_values(array_diff($types, $wrappers, ['null']));
 
         if (count($own) !== 1 || $own[0] === 'mixed') {
@@ -105,6 +114,10 @@ final readonly class DataProperties implements PropertyReader
             throw CannotDescribe::field($class->getName(), $property->getName(), 'a #[Key] property cannot be Optional or Lazy');
         }
 
+        if ($this->isPage($own[0])) {
+            throw CannotDescribe::field($class->getName(), $property->getName(), 'it holds one page of a list, which says nothing about the other pages');
+        }
+
         $isList = ListValues::isList($own[0]);
         // The type of a lazy value doesn't say that it can give null.
         $canGiveNull = ! $isList && array_filter($wrappers, fn (string $wrapper): bool => is_a($wrapper, Lazy::class, true)) !== [];
@@ -113,7 +126,7 @@ final readonly class DataProperties implements PropertyReader
             $property,
             $own[0],
             $canGiveNull || $type?->allowsNull() === true,
-            $isList ? $this->docTypes->documented($property, $class) : null,
+            $isList ? $this->documented($class, $property) : null,
         );
     }
 
@@ -135,7 +148,29 @@ final readonly class DataProperties implements PropertyReader
         return $names;
     }
 
-    private function isWrapper(string $type): bool
+    /**
+     * @param  ReflectionClass<object>  $class
+     */
+    private function documented(ReflectionClass $class, ReflectionProperty $property): ?Type
+    {
+        $attribute = $property->getAttributes(DataCollectionOf::class)[0] ?? null;
+
+        return $attribute === null
+            ? $this->docTypes->documented($property, $class)
+            : new Array_(new Object_(new Fqsen('\\'.ltrim($attribute->newInstance()->class, '\\'))));
+    }
+
+    private function isPage(string $type): bool
+    {
+        return is_a($type, Paginator::class, true)
+            || is_a($type, CursorPaginator::class, true)
+            || (is_a($type, BaseDataCollectable::class, true) && ! is_a($type, DataCollection::class, true));
+    }
+
+    /**
+     * Whether a type only says how the value is given, and not what it is.
+     */
+    public static function isWrapper(string $type): bool
     {
         return is_a($type, Optional::class, true) || is_a($type, Lazy::class, true);
     }

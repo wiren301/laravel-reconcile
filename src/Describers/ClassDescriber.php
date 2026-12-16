@@ -179,7 +179,7 @@ final class ClassDescriber implements Describer, Rebuilds
         $item = $this->docTypes->listItem($property->documented);
 
         if ($item === null) {
-            return new Field($name, FieldType::Json, $nullable, $rules);
+            return $this->json($class, $property, $rules);
         }
 
         $itemClass = $this->itemClass($class, $name, $item);
@@ -205,7 +205,7 @@ final class ClassDescriber implements Describer, Rebuilds
         };
 
         if ($valueType === null) {
-            return new Field($name, FieldType::Json, $nullable, $rules);
+            return $this->json($class, $property, $rules);
         }
 
         if ($nullable) {
@@ -213,6 +213,24 @@ final class ClassDescriber implements Describer, Rebuilds
         }
 
         return new Field($name, FieldType::ValueList, false, $rules, itemType: $valueType);
+    }
+
+    /**
+     * @param  ReflectionClass<object>  $class
+     * @param  list<Rule>  $rules
+     */
+    private function json(ReflectionClass $class, ClassProperty $property, array $rules): Field
+    {
+        $name = $property->property->getName();
+
+        foreach ($property->documented === null ? [] : $this->docTypes->classesIn($property->documented) as $held) {
+            // As JSON it would be what laravel-data outputs, which leaves out lazy and hidden values.
+            if (DataProperties::reads($held)) {
+                throw CannotDescribe::field($class->getName(), $name, sprintf('it holds %s, but not as a list like %s[]', $held, class_basename($held)));
+            }
+        }
+
+        return new Field($name, FieldType::Json, $property->nullable, $rules);
     }
 
     /**
@@ -435,15 +453,15 @@ final class ClassDescriber implements Describer, Rebuilds
      */
     private function listLike(Field $field, Snapshot $keep, Snapshot $other, array $items): mixed
     {
-        $kept = $this->given($this->stored($keep, $field));
+        $lists = [$this->given($this->stored($keep, $field)), $this->given($this->stored($other, $field))];
 
-        foreach ([$kept, $this->given($this->stored($other, $field))] as $list) {
+        foreach ($lists as $list) {
             if (array_filter(array_keys(ListValues::of($list) ?? []), is_string(...)) !== []) {
                 throw CannotDescribe::field($keep->shape->name, $field->name, 'its items have text keys, which a new list would lose');
             }
         }
 
-        return ListValues::like($kept, $items);
+        return ListValues::like($keep->isMissing($field->name) ? $lists[1] : $lists[0], $items);
     }
 
     private function idOf(Shape $itemShape, Snapshot $item, Snapshot $parent, Field $field): string
