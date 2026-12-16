@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Pagination\CursorPaginator;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use IonDonos\Reconcile\Core\Choice;
@@ -147,6 +148,12 @@ it('refuses a list it cannot compare, with the reason', function (object $object
     {
         public function __construct(#[DataCollectionOf(OrderInfo::class)] public LengthAwarePaginator $orders) {}
     }, 'page'],
+    'pages with a cursor' => [fn () => new class(new CursorPaginator([], 10)) extends Data
+    {
+        public function __construct(#[DataCollectionOf(OrderInfo::class)] public CursorPaginator $orders) {}
+    }, 'page'],
+    'Data objects in a Collection with text keys' => [fn () => new TextKeysCollectionInfo(new Collection), 'not as a list like OrderInfo[]'],
+    'a list with Data objects and nothing, written with a question mark' => [fn () => new NullableItemsInfo([]), 'not as a list like OrderInfo[]'],
     'Data objects under text keys' => [fn () => new TextKeysInfo([]), 'not as a list like OrderInfo[]'],
     'Data objects deeper in an array' => [fn () => new DeeperInfo([]), 'not as a list like OrderInfo[]'],
     'a list with Data objects and nothing' => [fn () => new GapsInfo([]), 'not as a list like OrderInfo[]'],
@@ -174,4 +181,14 @@ final class DeeperInfo extends Data
 final class GapsInfo extends Data
 {
     public function __construct(/** @var list<OrderInfo|null> */ public array $orders) {}
+}
+
+final class TextKeysCollectionInfo extends Data
+{
+    public function __construct(/** @var Collection<string, OrderInfo> */ public Collection $orders) {}
+}
+
+final class NullableItemsInfo extends Data
+{
+    public function __construct(/** @var list<?OrderInfo> */ public array $orders) {}
 }

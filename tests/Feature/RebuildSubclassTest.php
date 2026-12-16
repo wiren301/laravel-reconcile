@@ -38,7 +38,7 @@ it('refuses to build an object whose constructor asks for something it does not 
             parent::__construct($amount, 'EUR');
         }
     };
-    expect(fn () => takeAmount($price(1), $price(2)))->toThrow(CannotDescribe::class, 'percentage');
+    expect(fn () => takeAmount($price(1), $price(2)))->toThrow(CannotDescribe::class, 'cannot describe percentage, its constructor asks for it');
 });
 
 it('refuses to build an object whose constructor changes the value it gets', function () {

@@ -103,6 +103,18 @@ it('does not show a hidden property, and keeps its value', function () {
     expect(paths($merge->changes()))->toBe(['age'])->and($merge->result()->token)->toBe('mine');
 });
 
+it('leaves a hidden property alone that has no value yet', function () {
+    $make = fn (string $name) => new class($name) extends Data
+    {
+        #[Hidden]
+        public string $token;
+
+        public function __construct(public string $name) {}
+    };
+    $merged = Reconcile::merge($make('Jan'), $make('Piet'))->pick('name', Choice::Take)->result();
+    expect($merged->name)->toBe('Piet')->and(isset($merged->token))->toBeFalse();
+});
+
 describe('a lazy value', function () {
     $lazy = fn (Lazy|AddressInfo|null $address, ?int $age = null): ContactInfo => tap(
         new ContactInfo('Jan', null, Optional::create(), $address),
@@ -194,6 +206,10 @@ it('refuses what it cannot compare or give back, with the reason', function (obj
     'mixed' => [new class('a') extends Data
     {
         public function __construct(public mixed $value) {}
+    }, 'value', 'one type'],
+    'a type that is made of two' => [new class(null) extends Data
+    {
+        public function __construct(public (Countable&Traversable)|string|null $value) {}
     }, 'value', 'one type'],
     'a readonly property outside the constructor' => [new class extends Data
     {
