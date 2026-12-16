@@ -152,6 +152,7 @@ Then set it in `config/reconcile.php`:
 Good to know:
 
 - Give `snapshot()` a value for every field. A field you leave out counts as `null`.
+- Can your object also say nothing about a field? That isn't the same as `null`. Name such a field in `missing:`, for example `new Snapshot($shape, $values, missing: ['phone'])`. It then works as [a value that isn't given](laravel-data.md#a-value-that-isnt-given).
 - A describer is only used for the two objects you compare, not for objects inside them. So `MoneyDescriber` doesn't help for a `Money` inside an `OrderData`. Write a describer for `OrderData` then, as in the last point below.
 - This is enough for `diff()`. For `merge()` the package must also be able to build a new object. Add the interface `IonDonos\Reconcile\Describers\Rebuilds`, whose `rebuild()` method gets the plan and returns the merged object.
 - For an object inside the object, use a field of type `FieldType::Record` and give a `Snapshot` as its value. For a list of objects, use `FieldType::RecordList` and a list of `Snapshot`s. Both fields need a `shape:`, and the shape of a list item needs a `key:`.

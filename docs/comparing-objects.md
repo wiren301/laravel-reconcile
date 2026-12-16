@@ -1,6 +1,6 @@
 # Comparing objects
 
-You can compare and merge plain PHP objects too, without a model or a database. This helps when your app works with data classes, for example to see what an API sent you that differs from what you have.
+You can compare and merge plain PHP objects too, without a model or a database. (For classes of `spatie/laravel-data`, see [Objects of laravel-data](laravel-data.md).) This helps when your app works with data classes, for example to see what an API sent you that differs from what you have.
 
 ## Write the class
 
@@ -33,7 +33,7 @@ final readonly class CustomerData
 
 Two things to add for lists:
 
-- **Say what's in the list**, with `@var list<OrderData>`. PHP itself only knows it's an array.
+- **Say what's in the list**, with `@var list<OrderData>` or `@var OrderData[]`. PHP itself only knows it's an array.
 - **Mark the key of each item** with `#[Key]`. That's how the package knows that order 1 in one list is order 1 in the other. You can mark more than one property, and then they form the key together.
 
 `#[IgnoreCase]` is optional. It says that capitals don't matter in the email: see [When two values are the same](same-values.md).
@@ -106,5 +106,10 @@ The package doesn't guess. It throws `CannotDescribe`, with the name of the clas
 - a property is `mixed`, or has more than one type (`?string` is fine, `int|string` isn't),
 - an array doesn't say what's in it, or names a class that doesn't exist,
 - an enum has no stored values.
+
+Two things only matter when you merge. The package then builds a new object, and throws `CannotDescribe` when it can't do that without losing something:
+
+- a list has text keys, such as `['first' => $order]`,
+- an object inside yours is of a class that extends the declared one, and its constructor asks for something else than its properties.
 
 For such a class you can [tell the package what to compare](extending.md#describe-a-class-it-cant-read).

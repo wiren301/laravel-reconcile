@@ -151,7 +151,7 @@ Reconcile::diff($customer1, $customer2)->toArray();
 // ]
 ```
 
-It also works on plain PHP objects, without a model or a database: see [Comparing objects](docs/comparing-objects.md).
+It also works on plain PHP objects, without a model or a database: see [Comparing objects](docs/comparing-objects.md). Objects of `spatie/laravel-data` [work too](docs/laravel-data.md).
 
 ## Before you merge real data
 
@@ -171,15 +171,15 @@ The rest is in [Limits](docs/limits.md).
 | merge more relations or deeper levels, or let a user decide on a page | [Merging models](docs/merging-models.md) |
 | find out why a merge is blocked | [When a merge is blocked](docs/blocked-merges.md) |
 | compare or merge plain PHP objects | [Comparing objects](docs/comparing-objects.md) |
+| compare or merge objects of laravel-data | [Objects of laravel-data](docs/laravel-data.md) |
 | know when two values count as the same | [When two values are the same](docs/same-values.md) |
 | add my own rules, or change the default choices | [Extending](docs/extending.md) |
 | know what it can't do | [Limits](docs/limits.md) |
 
 ## What's next
 
-This is release 1: comparing and merging. Planned after it:
+This is release 1.1: comparing and merging. Planned after it:
 
-- **1.1:** support for `spatie/laravel-data` objects
 - **2:** a log of what changed on your models
 - **3:** MCP tools, so an AI assistant can use it
 - **4:** a page to compare two records and choose the values
