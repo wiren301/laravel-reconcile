@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Auth\GenericUser;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -189,6 +190,19 @@ it('says so when the database made a key that the model does not know', function
         $table->string('name');
     });
     expect(fn () => LoggedVoucher::create(['name' => 'x']))->toThrow(InvalidConfiguration::class, 'code');
+});
+
+it('keeps records with binary keys apart, and users too', function () {
+    useOwnTable();
+    Schema::create('vouchers', function (Blueprint $table) {
+        $table->binary('code')->primary();
+        $table->string('name');
+    });
+    $this->actingAs(new GenericUser(['id' => "\xff\x01"]));
+    [$one, $two] = [LoggedVoucher::create(['code' => "\xff\x01", 'name' => 'one']), LoggedVoucher::create(['code' => "\xff\x02", 'name' => 'two'])];
+    expect($one->history()->map(fn (LogEntry $entry): mixed => $entry->new['name'])->all())->toBe(['one'])
+        ->and($two->history()->map(fn (LogEntry $entry): mixed => $entry->new['name'])->all())->toBe(['two'])
+        ->and($one->history()->first()?->by)->toBe(['type' => GenericUser::class, 'id' => 'ff01']);
 });
 
 it('finds the history of a record whose key was an object when it was made', function () {

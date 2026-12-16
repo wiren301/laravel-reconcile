@@ -229,9 +229,9 @@ final class ChangeRecorder
     private function by(): ?array
     {
         $user = $this->app->bound(Auth::class) ? $this->app->make(Auth::class)->guard()->user() : null;
-        $id = $user?->getAuthIdentifier();
+        $id = LogValue::key($user?->getAuthIdentifier());
 
-        return $user !== null && (is_int($id) || is_string($id)) ? ['type' => $this->typeOf($user), 'id' => $id] : null;
+        return $user !== null && $id !== null ? ['type' => $this->typeOf($user), 'id' => $id] : null;
     }
 
     private function typeOf(Authenticatable $user): string

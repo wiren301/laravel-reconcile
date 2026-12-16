@@ -28,6 +28,32 @@ final class LogValue
         };
     }
 
+    /**
+     * A key as text can hold it, and still another text for every key. Null for something that can't be a key.
+     */
+    public static function key(mixed $key): int|string|null
+    {
+        $key = match (true) {
+            $key instanceof BackedEnum => $key->value,
+            $key instanceof Stringable => (string) $key,
+            default => $key,
+        };
+
+        return match (true) {
+            is_int($key) => $key,
+            is_string($key) => mb_check_encoding($key, 'UTF-8') ? $key : bin2hex($key),
+            default => null,
+        };
+    }
+
+    /**
+     * A key out of a column of text, or from a connection that gives numbers as text.
+     */
+    public static function storedKey(mixed $key): int|string|null
+    {
+        return is_string($key) && (string) (int) $key === $key ? (int) $key : self::key($key);
+    }
+
     private static function decoded(mixed $value): mixed
     {
         try {

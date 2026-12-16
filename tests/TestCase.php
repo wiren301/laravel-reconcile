@@ -14,6 +14,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\Member;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Topic;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Vendor;
 use Orchestra\Testbench\TestCase as Orchestra;
+use Spatie\Activitylog\ActivitylogServiceProvider;
 use Spatie\LaravelData\LaravelDataServiceProvider;
 
 abstract class TestCase extends Orchestra
@@ -40,7 +41,7 @@ abstract class TestCase extends Orchestra
      */
     protected function getPackageProviders($app): array
     {
-        return [LaravelDataServiceProvider::class, ReconcileServiceProvider::class];
+        return array_values(array_filter([LaravelDataServiceProvider::class, ActivitylogServiceProvider::class, ReconcileServiceProvider::class], class_exists(...)));
     }
 
     /**

@@ -7,6 +7,7 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
+use IonDonos\Reconcile\Exceptions\InvalidConfiguration;
 use stdClass;
 
 /**
@@ -52,13 +53,14 @@ final readonly class TableChangeLog implements ChangeLog
     private function entry(stdClass $row): LogEntry
     {
         $type = $this->text($row, 'by_type');
+        $id = LogValue::storedKey($this->text($row, 'by_id'));
 
         return new LogEntry(
             LogEvent::from((string) $this->text($row, 'event')),
             $this->decode($row, 'old') ?? [],
             $this->decode($row, 'new') ?? [],
             new DateTimeImmutable((string) $this->text($row, 'created_at')),
-            $type === null ? null : ['type' => $type, 'id' => $this->number((string) $this->text($row, 'by_id'))],
+            $type !== null && $id !== null ? ['type' => $type, 'id' => $id] : null,
             $this->decode($row, 'merge'),
         );
     }
@@ -90,17 +92,6 @@ final readonly class TableChangeLog implements ChangeLog
 
     private function keyOf(Model $record): string
     {
-        // A key can be an object, such as an enum or a Uuid.
-        $key = LogValue::of($record->getKey());
-
-        return is_scalar($key) ? (string) $key : '';
-    }
-
-    /**
-     * The key of a user as it was: a number is stored as text.
-     */
-    private function number(string $id): int|string
-    {
-        return (string) (int) $id === $id ? (int) $id : $id;
+        return (string) (LogValue::key($record->getKey()) ?? throw InvalidConfiguration::unknownKey($record::class, $record->getKeyName()));
     }
 }

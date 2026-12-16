@@ -1,6 +1,7 @@
 <?php
 
 use IonDonos\Reconcile\Core\FillBlanks;
+use IonDonos\Reconcile\Log\SpatieChangeLog;
 
 return [
     'describers' => [],
@@ -16,4 +17,6 @@ return [
     ],
 
     'default_pick' => FillBlanks::class,
+
+    'change_log' => SpatieChangeLog::class,
 ];

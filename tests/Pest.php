@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Database\Schema\Blueprint;
@@ -8,6 +9,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use IonDonos\Reconcile\Core\Change;
 use IonDonos\Reconcile\Core\ChangeSet;
 use IonDonos\Reconcile\Core\Diff;
@@ -24,6 +26,7 @@ use IonDonos\Reconcile\Eloquent\RecordsMerged;
 use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Exceptions\MergeBlocked;
 use IonDonos\Reconcile\Facades\Reconcile;
+use IonDonos\Reconcile\Log\SpatieChangeLog;
 use IonDonos\Reconcile\Log\TableChangeLog;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
@@ -407,6 +410,26 @@ function useOwnTable(): void
     config()->set('reconcile.change_log', TableChangeLog::class);
 }
 
+/**
+ * With the migrations of spatie itself. Version 5 has one, version 4 has three with a class by name.
+ */
+function useSpatiesLog(): void
+{
+    foreach (['CreateActivityLogTable', 'AddEventColumnToActivityLogTable', 'AddBatchUuidColumnToActivityLogTable'] as $class) {
+        $file = __DIR__.'/../vendor/spatie/laravel-activitylog/database/migrations/'.Str::snake($class).'.php.stub';
+
+        if (class_exists($class, false)) {
+            (new $class)->up();
+        } elseif (is_file($file)) {
+            $migration = require $file;
+            ($migration instanceof Migration ? $migration : new $class)->up();
+        }
+    }
+
+    config()->set('reconcile.change_log', SpatieChangeLog::class);
+}
+
 dataset('logs', [
     'our own table' => [useOwnTable(...)],
+    'the log of spatie' => [useSpatiesLog(...)],
 ]);
