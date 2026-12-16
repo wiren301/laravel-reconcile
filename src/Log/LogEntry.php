@@ -14,7 +14,7 @@ final readonly class LogEntry
      * @param  array<array-key, mixed>  $old  by column. A changed column that isn't in here was saved without knowing its old value.
      * @param  array<array-key, mixed>  $new  by column
      * @param  array{type: string, id: int|string}|null  $by  the user, or null when nobody was logged in
-     * @param  array<string, mixed>|null  $merge  only for a merge
+     * @param  array<array-key, mixed>|null  $merge  only for a merge
      */
     public function __construct(
         public LogEvent $event,

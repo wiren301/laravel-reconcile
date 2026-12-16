@@ -24,6 +24,7 @@ use IonDonos\Reconcile\Eloquent\RecordsMerged;
 use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Exceptions\MergeBlocked;
 use IonDonos\Reconcile\Facades\Reconcile;
+use IonDonos\Reconcile\Log\TableChangeLog;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\AddressData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\CustomerData;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\OrderData;
@@ -399,3 +400,13 @@ function orderInfo(int $id, string $status): OrderInfo
 {
     return new OrderInfo($id, $status, Optional::create());
 }
+
+function useOwnTable(): void
+{
+    (require __DIR__.'/../database/migrations/create_reconcile_changes_table.php.stub')->up();
+    config()->set('reconcile.change_log', TableChangeLog::class);
+}
+
+dataset('logs', [
+    'our own table' => [useOwnTable(...)],
+]);

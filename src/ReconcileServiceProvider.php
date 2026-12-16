@@ -23,7 +23,8 @@ class ReconcileServiceProvider extends PackageServiceProvider
     {
         $package
             ->name('laravel-reconcile')
-            ->hasConfigFile('reconcile');
+            ->hasConfigFile('reconcile')
+            ->hasMigration('create_reconcile_changes_table');
     }
 
     public function packageRegistered(): void

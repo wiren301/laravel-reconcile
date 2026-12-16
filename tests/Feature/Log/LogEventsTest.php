@@ -5,6 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use IonDonos\Reconcile\Eloquent\LogsChanges;
+use IonDonos\Reconcile\Exceptions\InvalidConfiguration;
 use IonDonos\Reconcile\Facades\Reconcile;
 use IonDonos\Reconcile\Log\LogEntry;
 use IonDonos\Reconcile\Tests\Fixtures\ArrayChangeLog;
@@ -18,6 +19,23 @@ class LoggedScore extends Model
     public $timestamps = false;
 
     protected $table = 'scores';
+
+    protected $guarded = [];
+}
+
+class LoggedVoucher extends Model
+{
+    use LogsChanges;
+
+    public $incrementing = false;
+
+    public $timestamps = false;
+
+    protected $table = 'vouchers';
+
+    protected $primaryKey = 'code';
+
+    protected $keyType = 'string';
 
     protected $guarded = [];
 }
@@ -163,4 +181,22 @@ it('keeps a hidden field out of a difference after makeVisible()', function () {
     [$a, $b] = [LoggedCustomer::create(['name' => 'Jan', 'secret' => 'x']), LoggedCustomer::create(['name' => 'Jan', 'secret' => 'y'])];
     app()->forgetScopedInstances();
     expect(paths(Reconcile::diff($a->makeVisible('secret'), $b)))->toBe([]);
+});
+
+it('says so when the database made a key that the model does not know', function () {
+    Schema::create('vouchers', function (Blueprint $table) {
+        $table->string('code')->default('made-by-the-database')->primary();
+        $table->string('name');
+    });
+    expect(fn () => LoggedVoucher::create(['name' => 'x']))->toThrow(InvalidConfiguration::class, 'code');
+});
+
+it('finds the history of a record whose key was an object when it was made', function () {
+    useOwnTable();
+    Schema::create('vouchers', function (Blueprint $table) {
+        $table->string('code')->primary();
+        $table->string('name');
+    });
+    LoggedVoucher::create(['code' => str('v-1'), 'name' => 'x']);
+    expect(LoggedVoucher::findOrFail('v-1')->history())->toHaveCount(1);
 });

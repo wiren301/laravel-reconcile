@@ -17,6 +17,12 @@ final class InvalidConfiguration extends ReconcileException
     }
 
     /** @internal */
+    public static function unknownKey(string $class, string $key): self
+    {
+        return new self(sprintf('%s uses LogsChanges. The record was saved, but the model does not know its %s, so there is nothing to log the change under. Set the key before you save.', $class, $key));
+    }
+
+    /** @internal */
     public static function noKey(string $class, string $key): self
     {
         return new self(sprintf('%s uses LogsChanges, but its table has no column %s to find the history of a record by. Remove the trait.', $class, $key));

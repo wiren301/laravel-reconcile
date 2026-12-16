@@ -85,6 +85,10 @@ final class ChangeRecorder
             return;
         }
 
+        if ($model->getKey() === null) {
+            throw InvalidConfiguration::unknownKey($model::class, $model->getKeyName());
+        }
+
         $this->app->make(ChangeLog::class)->write($model, new LogEntry($event, $old, $new, Carbon::now()->toDateTimeImmutable(), $this->by()));
     }
 

@@ -1,0 +1,31 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('reconcile_changes', function (Blueprint $table) {
+            $table->id();
+            // Keys are text, so that numbers, UUIDs and ULIDs all fit.
+            $table->string('record_type');
+            $table->string('record_id');
+            $table->string('event', 20);
+            $table->json('old')->nullable();
+            $table->json('new')->nullable();
+            $table->json('merge')->nullable();
+            $table->string('by_type')->nullable();
+            $table->string('by_id')->nullable();
+            $table->timestamp('created_at')->index();
+            $table->index(['record_type', 'record_id']);
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('reconcile_changes');
+    }
+};
