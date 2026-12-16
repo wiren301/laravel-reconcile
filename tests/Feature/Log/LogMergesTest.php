@@ -1,8 +1,13 @@
 <?php
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use IonDonos\Reconcile\Eloquent\LogsChanges;
+use IonDonos\Reconcile\Eloquent\Reconcilable;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Eloquent\Retire;
 use IonDonos\Reconcile\Exceptions\CannotMerge;
@@ -15,6 +20,25 @@ use IonDonos\Reconcile\Tests\Fixtures\ArrayChangeLog;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\LoggedCustomer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\LoggedOrder;
+
+class LoggedCoupon extends Model
+{
+    use LogsChanges;
+    use Reconcilable;
+    use SoftDeletes;
+
+    public $incrementing = false;
+
+    public $timestamps = false;
+
+    protected $table = 'coupons';
+
+    protected $primaryKey = 'code';
+
+    protected $keyType = 'string';
+
+    protected $guarded = [];
+}
 
 class BrokenChangeLog implements ChangeLog
 {
@@ -171,8 +195,39 @@ it('logs a merge inside a merge, and goes on with the first', function () {
         }
     });
     [$keep, $other] = [LoggedCustomer::create(['name' => 'Jan']), LoggedCustomer::create(['name' => 'Jan', 'phone' => '06 1'])];
+    LoggedCustomer::deleted(fn (LoggedCustomer $deleted) => $deleted->is($b) ? LoggedCustomer::findOrFail($keep->id)->update(['email' => 'jan@example.nl']) : null);
     Reconcile::merge($keep, $other)->apply();
-    expect([eventsOf($a), eventsOf($b), eventsOf($keep), eventsOf($other)])->toBe(array_fill(0, 4, ['merged', 'created']));
+    expect([eventsOf($a), eventsOf($b), eventsOf($keep), eventsOf($other)])->toBe(array_fill(0, 4, ['merged', 'created']))
+        ->and($keep->history()->first()?->new)->toBe(['email' => 'jan@example.nl', 'phone' => '06 1']);
+});
+
+it('logs a record with the same key on another connection during a merge', function () {
+    config()->set('database.connections.second', ['driver' => 'sqlite', 'database' => ':memory:']);
+    Schema::connection('second')->create('customers', function (Blueprint $table) {
+        $table->id();
+        $table->string('name');
+        $table->timestamps();
+        $table->softDeletes();
+    });
+    [$keep, $other] = [LoggedCustomer::create(['name' => 'Jan']), LoggedCustomer::create(['name' => 'Piet'])];
+    LoggedCustomer::deleted(function () use ($keep): void {
+        (new LoggedCustomer)->setConnection('second')->forceFill(['id' => $keep->id, 'name' => 'Klaas'])->save();
+    });
+    Reconcile::merge($keep, $other)->apply();
+    expect(eventsOf($keep))->toBe(['merged', 'created', 'created']);
+});
+
+it('logs a merge of records with binary keys', function () {
+    useOwnTable();
+    Schema::create('coupons', function (Blueprint $table) {
+        $table->binary('code')->primary();
+        $table->string('name')->nullable();
+        $table->softDeletes();
+    });
+    [$keep, $other] = [LoggedCoupon::create(['code' => "\xff\x01"]), LoggedCoupon::create(['code' => "\xff\x02", 'name' => 'x'])];
+    Reconcile::merge($keep, $other)->apply();
+    expect($keep->history()->first()?->merge['from'] ?? null)->toBe('ff02')
+        ->and($other->history()->first()?->merge['into'] ?? null)->toBe('ff01');
 });
 
 it('logs again after a merge that failed', function () {

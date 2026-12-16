@@ -25,3 +25,11 @@ it('maps casts to field types', function (string $cast, ?FieldType $expected) {
     [Status::class, FieldType::Enum],
     [ShoutCast::class, null],
 ]);
+
+it('knows which casts keep a value encrypted', function (string $cast, bool $expected) {
+    expect(CastTypes::isEncrypted($cast))->toBe($expected);
+})->with([
+    ['encrypted', true], ['Encrypted', true], ['encrypted:array', true], ['encrypted:collection', true], ['encrypted:object', true],
+    [AsEncryptedArrayObject::class, true], [AsEncryptedCollection::class, true],
+    ['string', false], ['array', false], ['hashed', false], [AsCollection::class, false], [ShoutCast::class, false],
+]);

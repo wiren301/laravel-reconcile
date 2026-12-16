@@ -261,7 +261,7 @@ $result = $merge->apply();
 
 `apply()` opens its own transaction, so you don't have to. You can also call it inside your own transaction, or in a queued job.
 
-There is no undo. The result tells you what happened:
+There is no undo. The result tells you what happened. Do you want to look it up later? Store it, or let [the change log](change-log.md#merges) do that for you.
 
 | Property | What it holds |
 |---|---|

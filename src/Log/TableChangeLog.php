@@ -70,7 +70,7 @@ final readonly class TableChangeLog implements ChangeLog
      */
     private function encode(array $values): ?string
     {
-        return $values === [] ? null : json_encode($values, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+        return $values === [] ? null : json_encode($values, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
     }
 
     /**

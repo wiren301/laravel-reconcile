@@ -114,9 +114,9 @@ final class ChangeRecorder
     {
         $this->write($kept, LogEvent::Merged, $this->differences($kept, $keptBefore, $kept->getAttributes()), [
             'from' => LogValue::key($result->retiredKey),
-            'moved' => $this->readable($result->moved),
-            'leftBehind' => $this->readable($result->leftBehind),
-            'deleted' => $this->readable($result->deleted),
+            'moved' => $result->moved,
+            'leftBehind' => $result->leftBehind,
+            'deleted' => $result->deleted,
             'retired' => $result->retired->value,
         ]);
 
@@ -165,17 +165,6 @@ final class ChangeRecorder
     private function identify(Model $model): array
     {
         return [$model::class, ConnectionName::withoutSuffix($this->schema->connectionName($model)), LogValue::key($model->getKey())];
-    }
-
-    /**
-     * Row keys as JSON can hold them.
-     *
-     * @param  array<array-key, mixed>  $rows
-     * @return array<array-key, mixed>
-     */
-    private function readable(array $rows): array
-    {
-        return array_map(fn (mixed $row): mixed => is_array($row) ? $this->readable($row) : LogValue::key($row), $rows);
     }
 
     /**

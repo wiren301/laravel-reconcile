@@ -7,7 +7,7 @@
 
 ## The config file
 
-You only need it to change one of the three settings below.
+You only need it to change one of the settings below.
 
 ```bash
 php artisan vendor:publish --tag=reconcile-config
@@ -20,6 +20,7 @@ This creates `config/reconcile.php`:
 | `type_defaults` | Switches the [standard rule](same-values.md#the-standard-rules) of a type on or off |
 | `default_pick` | The class that makes the default choices in every plan |
 | `describers` | Classes that tell the package how to read your own classes |
+| `change_log` | The class that keeps the [change log](change-log.md#use-your-own-log) |
 
 ## Write your own rule
 

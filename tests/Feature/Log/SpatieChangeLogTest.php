@@ -85,6 +85,14 @@ it('works in strict mode', function () {
     }
 });
 
+it('goes by the time, also when the keys of the log say nothing about the order', function () {
+    $customer = LoggedCustomer::create(['name' => 'first']);
+    $customer->update(['name' => 'last']);
+    DB::table('activity_log')->where('event', 'created')->update(['created_at' => '2026-12-16 11:40:00', 'id' => 99]);
+    DB::table('activity_log')->where('event', 'updated')->update(['created_at' => '2026-12-16 11:41:00']);
+    expect($customer->history()->first()?->new)->toBe(['name' => 'last']);
+});
+
 it('uses the activity model of the app', function () {
     Schema::create('renamed_log', function (Blueprint $table) {
         $table->id();

@@ -1,6 +1,8 @@
 <?php
 
 use Illuminate\Auth\GenericUser;
+use Illuminate\Database\ClassMorphViolationException;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\DB;
@@ -139,6 +141,21 @@ it('knows who did it', function (?Closure $user, ?array $by) {
     'a model' => [fn () => (new User)->forceFill(['id' => 5]), ['type' => User::class, 'id' => 5]],
     'another user object' => [fn () => new GenericUser(['id' => 'u-5']), ['type' => GenericUser::class, 'id' => 'u-5']],
 ]);
+
+it('uses the names of the morph map, and refuses a class that has to be in there before it is saved', function () {
+    try {
+        Relation::enforceMorphMap(['user' => User::class, 'customer' => LoggedCustomer::class]);
+        $this->actingAs((new User)->forceFill(['id' => 5]));
+        $customer = LoggedCustomer::create(['name' => 'Jan']);
+
+        expect($customer->history()->first()?->by)->toBe(['type' => 'user', 'id' => 5])
+            ->and(fn () => LoggedOrder::create(['customer_id' => $customer->id, 'status' => 'open']))->toThrow(ClassMorphViolationException::class)
+            ->and(LoggedOrder::query()->count())->toBe(0);
+    } finally {
+        Relation::requireMorphMap(false);
+        Relation::morphMap([], false);
+    }
+});
 
 it('works without Reconcilable', function () {
     $order = LoggedOrder::create(['customer_id' => Customer::create(['name' => 'Jan'])->id, 'status' => 'open']);

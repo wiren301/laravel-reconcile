@@ -2,7 +2,7 @@
 
 The same customer is in your database twice. This package merges the two records into one. Orders and other related rows move along, and you see what will happen before anything is saved.
 
-It can also show you what differs between any two records or objects.
+It can also show you what differs between any two records or objects, and keep a log of every change to your models.
 
 ## Example
 
@@ -153,11 +153,30 @@ Reconcile::diff($customer1, $customer2)->toArray();
 
 It also works on plain PHP objects, without a model or a database: see [Comparing objects](docs/comparing-objects.md). Objects of `spatie/laravel-data` [work too](docs/laravel-data.md).
 
+## See what changed, and who did it
+
+Add the `LogsChanges` trait to a model. From then on, every change you save is written to a log:
+
+```php
+$customer->update(['phone' => '06 999']);
+
+$customer->history()->first()->toArray();
+// [
+//   'event' => 'updated',
+//   'at' => '2026-12-16T14:05:00+00:00',
+//   'by' => ['type' => 'App\Models\User', 'id' => 7],
+//   'changes' => [['path' => 'phone', 'kind' => 'changed', 'old' => '06 12345678', 'new' => '06 999']],
+//   'merge' => null,
+// ]
+```
+
+A merge is logged too, on both customers. The log needs one more step to install: see [The change log](docs/change-log.md).
+
 ## Before you merge real data
 
 Four things to know first:
 
-1. **There is no undo.** Customer 2 may only be soft-deleted, but its orders have moved. Store `$result` if you want to know later what changed, and make a backup before your first real merge.
+1. **There is no undo.** Customer 2 may only be soft-deleted, but its orders have moved. Store `$result` or use [the change log](docs/change-log.md#merges) if you want to know later what changed, and make a backup before your first real merge.
 2. **Some links are invisible to the package.** It warns you about a forgotten table only when that table has a real foreign key, made with `constrained()` or `foreign()`. Polymorphic relations, such as comments, never have one. If you don't name such a relation, its rows stay on customer 2 and you get no warning.
 3. **Your observers don't see the rows that move.** Orders move in bulk, without `updating` or `saved` events. Do you need those events? Use `->relation('orders', rowByRow: true)`. The events of the two customers themselves do fire.
 4. **Fields you hide or ignore don't show in the preview.** That includes everything in the model's `$hidden`.
@@ -170,6 +189,7 @@ The rest is in [Limits](docs/limits.md).
 |---|---|
 | merge more relations or deeper levels, or let a user decide on a page | [Merging models](docs/merging-models.md) |
 | find out why a merge is blocked | [When a merge is blocked](docs/blocked-merges.md) |
+| log every change to a model | [The change log](docs/change-log.md) |
 | compare or merge plain PHP objects | [Comparing objects](docs/comparing-objects.md) |
 | compare or merge objects of laravel-data | [Objects of laravel-data](docs/laravel-data.md) |
 | know when two values count as the same | [When two values are the same](docs/same-values.md) |
@@ -178,11 +198,10 @@ The rest is in [Limits](docs/limits.md).
 
 ## What's next
 
-This is release 1.1: comparing and merging. Planned after it:
+Planned, in this order:
 
-- **2:** a log of what changed on your models
-- **3:** MCP tools, so an AI assistant can use it
-- **4:** a page to compare two records and choose the values
+- MCP tools, so an AI assistant can use it
+- a page to compare two records and choose the values
 
 ## Licence
 

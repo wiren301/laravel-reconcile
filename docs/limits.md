@@ -8,11 +8,11 @@ As in the other guides, customer 1 is the kept record and customer 2 the other r
 
 ### There is no undo
 
-When a merge is done, the package can't turn it back. A soft-deleted customer can be restored, but its orders have moved. The result of `apply()` lists every row that moved and every field that changed, with the old value. Store it if you may need it.
+When a merge is done, the package can't turn it back. A soft-deleted customer can be restored, but its orders have moved. The result of `apply()` lists every row that moved and every field that changed, with the old value. Store it if you may need it, or use [the change log](change-log.md#merges).
 
 ### Rows that move fire no model events
 
-The rows of a relation move in bulk. Observers and audit logs on those models don't notice it. `updated_at` does change. The events of customer 1 and customer 2 themselves do fire.
+The rows of a relation move in bulk. Observers and logs on those models don't notice it, and that includes [our own change log](change-log.md). `updated_at` does change. The events of customer 1 and customer 2 themselves do fire.
 
 Do you need the events? This saves the rows one by one, which is slower:
 
@@ -84,6 +84,7 @@ The automatic tests run on SQLite. Merges were also checked by hand on MySQL 8.0
 **MySQL**
 
 - A preview is slow on a server with many databases, because MySQL reads the foreign keys of all of them.
+- In the change log, the fields of one entry can come in another order than the columns of the table. MySQL sorts them its own way.
 - A paired row that points at itself can't be deleted when its foreign key says `restrict` or `no action`. The preview doesn't show this. `apply()` throws a `QueryException` and nothing is saved.
 
 **PostgreSQL with partitioned tables**
@@ -100,3 +101,34 @@ The automatic tests run on SQLite. Merges were also checked by hand on MySQL 8.0
 - The result and the `RecordsMerged` event hold real values from your database. Be careful when you log them.
 - The two models in the event hold every column, even ones that MySQL marks as invisible, unless the model hides them.
 - The event fires after everything is saved. If your listener throws an error, `apply()` throws it too, but the merge is already done.
+
+## The change log
+
+**What isn't logged**
+
+[The log](change-log.md) listens to the events of a model. What skips those events, skips the log:
+
+- `Customer::query()->update([...])`, `->delete()` on a query, and raw SQL,
+- `saveQuietly()` and everything else that saves without events,
+- `attach()`, `detach()` and `sync()`, because they change the pivot table and not the customer,
+- rows that the database itself deletes or changes, for example with `cascadeOnDelete()`,
+- rows that move in a merge without `rowByRow: true`.
+
+A `created` entry has only the values you gave. A default that the database fills in isn't in there.
+
+**The entry and the save**
+
+- Saving a record and writing its entry are two steps. If the second one fails, you get an error, but the record is saved already. Do they have to succeed together? Put the save in a `DB::transaction()`. A merge always does that.
+- That only works when the log is in the same database as the model. With another connection, a save that's rolled back can leave an entry behind.
+- After `increment()`, `decrement()` or a save with `DB::raw()`, the new value is read from the database. That costs one extra query.
+
+**Which record an entry belongs to**
+
+- An entry is found by the class and the key of the record. If you change the key, the history starts again.
+- The same happens when you rename the class, or add it to the morph map later.
+- The table needs a primary key of one column, and the model has to know it after saving. Otherwise you get an `InvalidConfiguration` error.
+
+**What others can read**
+
+- `$visible` doesn't limit the log, only `$hidden` and `ignore()` do.
+- The log holds real values from your database. See [Delete entries](change-log.md#delete-entries).

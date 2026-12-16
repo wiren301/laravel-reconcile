@@ -4,7 +4,9 @@ use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
+use IonDonos\Reconcile\Log\ChangeLog;
 use IonDonos\Reconcile\Log\LogEntry;
+use IonDonos\Reconcile\Log\LogEvent;
 use IonDonos\Reconcile\ReconcileServiceProvider;
 use IonDonos\Reconcile\Tests\Fixtures\ArrayChangeLog;
 use IonDonos\Reconcile\Tests\Fixtures\Models\LoggedAccount;
@@ -56,6 +58,20 @@ it('remembers when', function (Closure $use) {
     $customer = LoggedCustomer::create(['name' => 'Jan']);
     $this->travel(1)->hours();
     expect($customer->history()->first()?->toArray()['at'])->toBe('2026-12-16T11:40:00+00:00');
+})->with('logs');
+
+it('has no history before the record is saved, in any log', function (Closure $use) {
+    $use();
+    LoggedCustomer::create(['name' => 'Jan']);
+    expect((new LoggedCustomer)->history())->toBeEmpty();
+})->with('logs');
+
+it('gives a round number in the same form from every log', function (Closure $use) {
+    $use();
+    $customer = LoggedCustomer::create(['name' => 'Jan']);
+    app(ChangeLog::class)->write($customer, new LogEntry(LogEvent::Updated, ['price' => 1.5], ['price' => 2.0], new DateTimeImmutable));
+    expect($customer->history()->first()?->old)->toBe(['price' => 1.5])
+        ->and($customer->history()->first()?->new)->toBe(['price' => 2]);
 })->with('logs');
 
 it('gives the newest entries when asked for a few', function (Closure $use) {
