@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Http\Request;
 use IonDonos\Reconcile\Attributes\Key;
 use IonDonos\Reconcile\Core\Choice;
 use IonDonos\Reconcile\Exceptions\CannotDescribe;
@@ -11,7 +12,9 @@ use IonDonos\Reconcile\Tests\Fixtures\Data\AddressInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Data\ContactInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Data\HookInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Data\NoConstructorInfo;
+use IonDonos\Reconcile\Tests\Fixtures\Data\OrderInfo;
 use IonDonos\Reconcile\Tests\Fixtures\Data\PriceInfo;
+use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use Spatie\LaravelData\Attributes\Computed;
 use Spatie\LaravelData\Attributes\Hidden;
 use Spatie\LaravelData\Data;
@@ -159,6 +162,26 @@ it('leaves the settings for the output behind', function () {
     expect(Reconcile::merge($kept, contact(['age' => 1]))->result()->getAdditionalData())->toBe([]);
 });
 
+it('compares what a model has with what a request sends', function () {
+    $customer = Customer::create(['name' => 'Jan', 'email' => 'jan@x.nl', 'phone' => '06 123']);
+    $request = Request::create('/', 'POST', ['name' => 'Jan', 'email' => 'piet@x.nl']);
+    expect(Reconcile::diff(CustomerInfo::from($customer), CustomerInfo::from($request))->toArray())
+        ->toBe([['path' => 'email', 'kind' => 'changed', 'old' => 'jan@x.nl', 'new' => 'piet@x.nl']]);
+});
+
+describe('Data classes and plain classes', function () {
+    it('can hold each other', function (Closure $make) {
+        $merge = Reconcile::merge($make(Optional::create()), $make('Gouda'));
+        $path = $merge->changes()->all()[0]->path();
+        expect(kinds($merge->changes()))->toBe([$path => 'added'])
+            ->and($merge->result())->toEqual($make('Gouda'));
+    })->with([
+        'a Data object in a plain one' => [fn (string|Optional $city) => new PlainHolder(new AddressInfo('Main 1', $city), [])],
+        'a list of Data objects in a plain one' => [fn (string|Optional $city) => new PlainHolder(new AddressInfo('Main 1', null), [new OrderInfo(1, 'open', $city)])],
+        'a plain object in a Data one, with a Data object in it' => [fn (string|Optional $city) => new DataHolder(new PlainHolder(new AddressInfo('Main 1', $city), []))],
+    ]);
+});
+
 it('refuses what it cannot compare or give back, with the reason', function (object $object, string $property, string $reason) {
     expect(fn () => Reconcile::shape($object::class))->toThrow(function (ReconcileException $e) use ($property, $reason) {
         expect($e)->toBeInstanceOf(CannotDescribe::class)->and($e->getMessage())->toContain("cannot describe {$property}, ", $reason);
@@ -227,3 +250,19 @@ it('builds a class whose constructor sets a property of the same name', function
     };
     expect(Reconcile::merge($make('Jan', null), $make('Piet', 'Gouda'))->result())->toEqual($make('Jan', 'Gouda'));
 });
+
+final class CustomerInfo extends Data
+{
+    public function __construct(public string $name, public string|Optional|null $email, public string|Optional|null $phone) {}
+}
+
+final class PlainHolder
+{
+    /** @param  list<OrderInfo>  $orders */
+    public function __construct(public AddressInfo $address, public array $orders) {}
+}
+
+final class DataHolder extends Data
+{
+    public function __construct(public PlainHolder $holder) {}
+}

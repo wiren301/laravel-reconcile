@@ -14,6 +14,7 @@ use IonDonos\Reconcile\Tests\Fixtures\Classes\Parity\CustomerRecord;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\Parity\OrderRecord;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\Parity\ProfileRecord;
 use IonDonos\Reconcile\Tests\Fixtures\Classes\Parity\TagLink;
+use IonDonos\Reconcile\Tests\Fixtures\Data\Parity\CustomerRecord as DataCustomerRecord;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Tag;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
@@ -37,9 +38,9 @@ function parityOutline(Shape $shape): array
     ], $shape->fields);
 }
 
-it('lists the same field names, types and nullability for the model and the plain class at every depth', function () {
-    expect(parityOutline(Reconcile::shape(CustomerRecord::class)))->toBe(parityOutline(Reconcile::shape(Customer::class)));
-});
+it('lists the same field names, types and nullability for the model and the class at every depth', function (string $class) {
+    expect(parityOutline(Reconcile::shape($class)))->toBe(parityOutline(Reconcile::shape(Customer::class)));
+})->with([CustomerRecord::class, DataCustomerRecord::class]);
 
 /**
  * @param  array<string, mixed>  $data
@@ -94,6 +95,17 @@ function parityRecord(array $data, Customer $saved): CustomerRecord
         array_map(fn (array $t): TagLink => new TagLink($t['tag_id'], $t['role']), $data['tags'] ?? []),
         isset($data['profile']) ? new ProfileRecord($data['profile']['bio']) : null,
     );
+}
+
+function parityData(CustomerRecord $record): DataCustomerRecord
+{
+    return DataCustomerRecord::from([
+        ...get_object_vars($record),
+        'orders' => array_map(get_object_vars(...), $record->orders),
+        'addresses' => array_map(get_object_vars(...), $record->addresses),
+        'tags' => array_map(get_object_vars(...), $record->tags),
+        'profile' => $record->profile === null ? null : get_object_vars($record->profile),
+    ]);
 }
 
 /**
@@ -185,16 +197,30 @@ dataset('parity scenarios', [
     'a profile on the before side only' => [['profile' => ['bio' => 'Hello']], [], ['profile']],
 ]);
 
-it('gives the same changes for a model and a plain class', function (array $before, array $after, array $changed) {
+it('gives the same changes for a model, a plain class and a Data class', function (array $before, array $after, array $changed) {
     $modelBefore = parityModel($before);
     $modelAfter = parityModel($after);
+    $recordBefore = parityRecord($before, $modelBefore);
+    $recordAfter = parityRecord($after, $modelAfter);
     $fromModels = Reconcile::diff($modelBefore, $modelAfter);
-    $fromClasses = Reconcile::diff(parityRecord($before, $modelBefore), parityRecord($after, $modelAfter));
 
-    expect(array_map(fn (string $path): string => preg_replace('/^orders\[\d+\]/', 'orders[#]', $path), paths($fromModels)))->toBe($changed)
-        ->and(kinds($fromModels))->toBe(kinds($fromClasses));
+    expect(array_map(fn (string $path): string => preg_replace('/^orders\[\d+\]/', 'orders[#]', $path), paths($fromModels)))->toBe($changed);
 
-    foreach ($fromModels as $i => $change) {
-        expect(sameValues($change, $fromClasses->all()[$i]))->toBeTrue();
+    foreach ([Reconcile::diff($recordBefore, $recordAfter), Reconcile::diff(parityData($recordBefore), parityData($recordAfter))] as $fromClasses) {
+        expect(kinds($fromModels))->toBe(kinds($fromClasses));
+
+        foreach ($fromModels as $i => $change) {
+            expect(sameValues($change, $fromClasses->all()[$i]))->toBeTrue();
+        }
     }
+})->with('parity scenarios');
+
+it('merges a Data class to the same values as a plain class', function (array $before, array $after) {
+    $keep = parityRecord($before, parityModel($before));
+    $other = parityRecord($after, parityModel($after));
+    $plain = Reconcile::merge($keep, $other);
+    $data = Reconcile::merge(parityData($keep), parityData($other));
+
+    expect($data->picks())->toBe($plain->picks())
+        ->and($data->result())->toEqual(parityData($plain->result()));
 })->with('parity scenarios');
