@@ -10,7 +10,7 @@
 You only need it to change one of the three settings below.
 
 ```bash
-php artisan vendor:publish --tag=laravel-reconcile-config
+php artisan vendor:publish --tag=reconcile-config
 ```
 
 This creates `config/reconcile.php`:
