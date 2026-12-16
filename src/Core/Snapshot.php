@@ -9,17 +9,24 @@ final readonly class Snapshot
     /**
      * @param  array<string, mixed>  $values
      * @param  string|null  $group  items of a list only pair within the same group, whatever their keys are
+     * @param  list<string>  $missing  fields that the source says nothing about, which is not the same as having no value
      */
     public function __construct(
         public Shape $shape,
         public array $values,
         public ?object $source = null,
         public ?string $group = null,
+        public array $missing = [],
     ) {}
 
     public function value(string $field): mixed
     {
         return $this->values[$field] ?? null;
+    }
+
+    public function isMissing(string $field): bool
+    {
+        return in_array($field, $this->missing, true);
     }
 
     /**

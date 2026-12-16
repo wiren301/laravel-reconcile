@@ -31,15 +31,20 @@ final class Diff
     private function walk(Snapshot $before, Snapshot $after, array $segments, string $class, array &$changes): void
     {
         foreach ($before->shape->fields as $field) {
+            if ($after->isMissing($field->name)) {
+                continue;
+            }
+
             $path = [...$segments, $field->name];
             $old = $before->value($field->name);
             $new = $after->value($field->name);
+            $kind = $before->isMissing($field->name) ? ChangeKind::Added : ChangeKind::Changed;
 
             match ($field->type) {
-                FieldType::Record => $this->record($field, $old, $new, $path, $class, $changes),
+                FieldType::Record => $this->record($field, $old, $new, $kind, $path, $class, $changes),
                 FieldType::RecordList => $this->recordList($field, $old, $new, $path, $class, $changes),
                 FieldType::ValueList => $this->valueList($field, $old, $new, $path, $class, $changes),
-                default => $this->scalar($field, $old, $new, $path, $class, $changes),
+                default => $this->scalar($field, $old, $new, $kind, $path, $class, $changes),
             };
         }
     }
@@ -48,10 +53,14 @@ final class Diff
      * @param  list<string|ItemKey>  $path
      * @param  list<Change>  $changes
      */
-    private function scalar(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
+    private function scalar(Field $field, mixed $old, mixed $new, ChangeKind $kind, array $path, string $class, array &$changes): void
     {
-        if (! $this->sameness->same($field, $old, $new, $class, Change::render($path))) {
-            $changes[] = new Change($path, ChangeKind::Changed, $old, $new, $field);
+        $isSame = $kind === ChangeKind::Added
+            ? in_array($this->sameness->normalize($field, $new, $class, Change::render($path)), [null, ''], true)
+            : $this->sameness->same($field, $old, $new, $class, Change::render($path));
+
+        if (! $isSame) {
+            $changes[] = new Change($path, $kind, $old, $new, $field);
         }
     }
 
@@ -59,7 +68,7 @@ final class Diff
      * @param  list<string|ItemKey>  $path
      * @param  list<Change>  $changes
      */
-    private function record(Field $field, mixed $old, mixed $new, array $path, string $class, array &$changes): void
+    private function record(Field $field, mixed $old, mixed $new, ChangeKind $kind, array $path, string $class, array &$changes): void
     {
         foreach ([$old, $new] as $value) {
             if ($value !== null && ! $value instanceof Snapshot) {
@@ -70,7 +79,7 @@ final class Diff
         if ($old instanceof Snapshot && $new instanceof Snapshot) {
             $this->walk($old, $new, $path, $class, $changes);
         } elseif ($old !== null || $new !== null) {
-            $changes[] = new Change($path, ChangeKind::Changed, $old, $new, $field);
+            $changes[] = new Change($path, $kind, $old, $new, $field);
         }
     }
 
