@@ -5,6 +5,7 @@ namespace IonDonos\Reconcile\Log;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\Factory as Auth;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use IonDonos\Reconcile\Core\Field;
@@ -12,8 +13,10 @@ use IonDonos\Reconcile\Core\Sameness;
 use IonDonos\Reconcile\Eloquent\CastTypes;
 use IonDonos\Reconcile\Eloquent\ModelDescriber;
 use IonDonos\Reconcile\Eloquent\SchemaCache;
+use IonDonos\Reconcile\Exceptions\CannotDescribe;
 use IonDonos\Reconcile\Exceptions\InvalidConfiguration;
 use Throwable;
+use WeakMap;
 
 /**
  * Makes the entries of models that use LogsChanges.
@@ -24,12 +27,17 @@ final class ChangeRecorder
 {
     private const TRAITS_OF_SPATIE = ['Spatie\Activitylog\Models\Concerns\LogsActivity', 'Spatie\Activitylog\Traits\LogsActivity'];
 
+    /** @var WeakMap<Model, true> */
+    private WeakMap $saving;
+
     public function __construct(
         private readonly Container $app,
         private readonly ModelDescriber $describer,
         private readonly SchemaCache $schema,
         private readonly Sameness $sameness,
-    ) {}
+    ) {
+        $this->saving = new WeakMap;
+    }
 
     /**
      * Stops on a wrong setup while nothing is saved yet. Later, the record would be saved without an entry.
@@ -50,10 +58,26 @@ final class ChangeRecorder
         $model->getMorphClass();
     }
 
+    /**
+     * Marks a save(), because increment() and decrement() fire the same "updated" while they leave other changes unsaved.
+     */
+    public function saving(Model $model): void
+    {
+        $this->saving[$model] = true;
+    }
+
+    public function saved(Model $model): void
+    {
+        unset($this->saving[$model]);
+    }
+
     public function record(LogEvent $event, Model $model): void
     {
         [$old, $new] = match ($event) {
-            LogEvent::Updated => $this->differences($model, $model->getRawOriginal(), $model->getAttributes(), array_keys($model->getChanges())),
+            LogEvent::Created => [[], $this->values($model, $this->written($model, array_keys($model->getAttributes())))],
+            LogEvent::Updated => $this->differences($model, $model->getRawOriginal(), $this->written($model, array_keys($model->getChanges()))),
+            // Not the attributes: they can hold a change that was never saved.
+            LogEvent::Deleted => [$this->values($model, $model->getRawOriginal()), []],
             default => [[], []],
         };
 
@@ -65,38 +89,94 @@ final class ChangeRecorder
     }
 
     /**
-     * @param  array<array-key, mixed>  $before  as stored
-     * @param  array<array-key, mixed>  $after  as stored
+     * What was stored in these columns, where the model itself doesn't know that for sure.
+     *
      * @param  list<array-key>  $columns
+     * @return array<array-key, mixed>
+     */
+    private function written(Model $model, array $columns): array
+    {
+        $values = array_intersect_key($model->getAttributes(), array_flip($columns));
+        $isSave = isset($this->saving[$model]);
+        $unknown = [];
+
+        foreach ($this->fields($model) as $field) {
+            if (array_key_exists($field->name, $values) && (! $isSave || $values[$field->name] instanceof Expression)) {
+                $unknown[] = $field->name;
+            }
+        }
+
+        if ($unknown === []) {
+            return $values;
+        }
+
+        try {
+            return array_replace($values, $this->describer->storedValues($model, $unknown));
+        } catch (CannotDescribe) {
+            // The record is gone, so nothing was saved.
+            return [];
+        }
+    }
+
+    /**
+     * The fields that have a value.
+     *
+     * @param  array<array-key, mixed>  $stored
+     * @return array<string, mixed> by column
+     */
+    private function values(Model $model, array $stored): array
+    {
+        $values = [];
+
+        foreach ($this->fields($model) as $field) {
+            $value = $stored[$field->name] ?? null;
+
+            try {
+                $cast = $value === null ? null : $this->cast($model, $field, $stored);
+                $isEmpty = $this->sameness->isEmpty($field, $cast);
+                $value = $this->shown($model, $field, $value, $cast);
+            } catch (Throwable) {
+                $isEmpty = false;
+            }
+
+            if (! $isEmpty) {
+                $values[$field->name] = LogValue::of($value);
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $before  as stored. Without a column that the record was loaded without.
+     * @param  array<array-key, mixed>  $after  as stored, only the columns to look at
      * @return array{array<string, mixed>, array<string, mixed>} the old and the new values, by column
      */
-    private function differences(Model $model, array $before, array $after, array $columns): array
+    private function differences(Model $model, array $before, array $after): array
     {
         $old = $new = [];
-        $columns = array_flip($columns);
 
-        foreach ($this->describer->columnFields($model) as $field) {
-            if (! isset($columns[$field->name])) {
+        foreach ($this->fields($model) as $field) {
+            if (! array_key_exists($field->name, $after)) {
                 continue;
             }
 
-            [$from, $to] = [$before[$field->name] ?? null, $after[$field->name] ?? null];
+            $isKnown = array_key_exists($field->name, $before);
+            [$from, $to] = [$before[$field->name] ?? null, $after[$field->name]];
 
             try {
-                $castFrom = $this->cast($model, $field, $before);
+                $castFrom = $isKnown ? $this->cast($model, $field, $before) : null;
                 $castTo = $this->cast($model, $field, $after);
-                $isSame = $this->sameness->same($field, $castFrom, $castTo, $model::class, $field->name);
+                $isSame = $isKnown && $this->sameness->same($field, $castFrom, $castTo, $model::class, $field->name);
 
-                if (! $this->isEncrypted($model, $field)) {
-                    [$from, $to] = [$castFrom, $castTo];
-                }
+                [$from, $to] = [$this->shown($model, $field, $from, $castFrom), $this->shown($model, $field, $to, $castTo)];
             } catch (Throwable) {
                 // The record is saved already, and a value that a rule or cast can't read is no reason to stop.
-                $isSame = $from === $to;
+                $isSame = $isKnown && $from === $to;
             }
 
             if (! $isSame) {
-                $old[$field->name] = LogValue::of($from);
+                $old += $isKnown ? [$field->name => LogValue::of($from)] : [];
                 $new[$field->name] = LogValue::of($to);
             }
         }
@@ -113,11 +193,30 @@ final class ChangeRecorder
         return CastTypes::read((clone $model)->setRawAttributes($stored), [$field->name])[$field->name];
     }
 
-    private function isEncrypted(Model $model, Field $field): bool
+    /**
+     * What goes in the log for a value. An encrypted one stays encrypted, and the hash of a password is no use to anyone
+     * who should read a log.
+     */
+    private function shown(Model $model, Field $field, mixed $stored, mixed $cast): mixed
     {
-        $cast = $model->getCasts()[$field->name] ?? null;
+        $type = $model->getCasts()[$field->name] ?? null;
 
-        return is_string($cast) && CastTypes::isEncrypted($cast);
+        return match (true) {
+            ! is_string($type), $cast === null => $cast,
+            strtolower($type) === 'hashed' => 'a hashed value',
+            CastTypes::isEncrypted($type) => $stored,
+            default => $cast,
+        };
+    }
+
+    /**
+     * @return list<Field>
+     */
+    private function fields(Model $model): array
+    {
+        $token = $model instanceof Authenticatable ? $model->getRememberTokenName() : null;
+
+        return array_values(array_filter($this->describer->columnFields($model), fn (Field $field): bool => $field->name !== $token));
     }
 
     /**

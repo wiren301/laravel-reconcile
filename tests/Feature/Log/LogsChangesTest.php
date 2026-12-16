@@ -1,10 +1,14 @@
 <?php
 
 use Illuminate\Auth\GenericUser;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use IonDonos\Reconcile\Eloquent\LogsChanges;
 use IonDonos\Reconcile\Eloquent\Reconciliation;
 use IonDonos\Reconcile\Exceptions\InvalidConfiguration;
+use IonDonos\Reconcile\Log\LogEntry;
 use IonDonos\Reconcile\Log\LogEvent;
 use IonDonos\Reconcile\Tests\Fixtures\ArrayChangeLog;
 use IonDonos\Reconcile\Tests\Fixtures\Models\Customer;
@@ -13,6 +17,19 @@ use IonDonos\Reconcile\Tests\Fixtures\Models\LoggedOrder;
 use IonDonos\Reconcile\Tests\Fixtures\Models\LoggedTag;
 use IonDonos\Reconcile\Tests\Fixtures\Models\TwiceLogged;
 use IonDonos\Reconcile\Tests\Fixtures\Status;
+
+class LoggedLogin extends User
+{
+    use LogsChanges;
+
+    public $timestamps = false;
+
+    protected $table = 'logins';
+
+    protected $guarded = [];
+
+    protected $casts = ['password' => 'hashed'];
+}
 
 beforeEach(fn () => config()->set('reconcile.change_log', ArrayChangeLog::class));
 
@@ -48,7 +65,7 @@ it('logs only the fields that differ', function () {
 
 it('leaves out hidden and ignored fields', function () {
     Customer::$configure = fn (Reconciliation $r) => $r->ignore('nickname');
-    $customer = LoggedCustomer::create(['name' => 'Jan']);
+    $customer = LoggedCustomer::create(['name' => 'Jan', 'phone' => null]);
     $customer->update(['secret' => 'x', 'nickname' => 'y', 'phone' => '06 1']);
     expect($customer->history()->first()?->new)->toBe(['phone' => '06 1'])
         ->and($customer->history()->first()?->old)->toBe(['phone' => null]);
@@ -59,6 +76,24 @@ it('logs a hidden field that the model includes', function () {
     $customer = LoggedCustomer::create(['name' => 'Jan']);
     $customer->update(['secret' => 'x']);
     expect($customer->history()->first()?->new)->toBe(['secret' => 'x']);
+});
+
+it('logs that a password changed, without the hash, and nothing of a remember token', function () {
+    Schema::create('logins', function (Blueprint $table) {
+        $table->id();
+        $table->string('password');
+        $table->string('remember_token')->nullable();
+    });
+    $login = LoggedLogin::create(['password' => 'one', 'remember_token' => 'token-one']);
+    $login->update(['password' => 'two', 'remember_token' => 'token-two']);
+    $login->update(['remember_token' => 'token-three']);
+    $login->delete();
+
+    expect($login->history()->map(fn (LogEntry $entry): array => [$entry->event->value, $entry->old, $entry->new])->all())->toBe([
+        ['deleted', ['password' => 'a hashed value'], []],
+        ['updated', ['password' => 'a hashed value'], ['password' => 'a hashed value']],
+        ['created', [], ['password' => 'a hashed value']],
+    ]);
 });
 
 it('logs an encrypted value as it is stored', function () {

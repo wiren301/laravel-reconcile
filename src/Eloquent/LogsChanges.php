@@ -35,10 +35,18 @@ trait LogsChanges
             });
         }
 
-        foreach ([LogEvent::Created, LogEvent::Updated] as $event) {
+        static::registerModelEvent('saving', function (Model $model): void {
+            Container::getInstance()->make(ChangeRecorder::class)->saving($model);
+        });
+
+        foreach ([LogEvent::Created, LogEvent::Updated, LogEvent::Deleted, LogEvent::Restored] as $event) {
             static::registerModelEvent($event->value, function (Model $model) use ($event): void {
                 Container::getInstance()->make(ChangeRecorder::class)->record($event, $model);
             });
         }
+
+        static::registerModelEvent('saved', function (Model $model): void {
+            Container::getInstance()->make(ChangeRecorder::class)->saved($model);
+        });
     }
 }

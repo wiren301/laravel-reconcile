@@ -19,7 +19,7 @@ final class LogValue
         return match (true) {
             $value === null, is_bool($value), is_int($value) => $value,
             is_float($value) => is_finite($value) ? $value : (string) $value,
-            is_string($value) => mb_check_encoding($value, 'UTF-8') ? $value : sprintf('binary data, %d bytes', strlen($value)),
+            is_string($value) => mb_check_encoding($value, 'UTF-8') ? $value : sprintf('binary data, %d byte%s', strlen($value), strlen($value) === 1 ? '' : 's'),
             is_resource($value) => 'binary data',
             $value instanceof BackedEnum => $value->value,
             $value instanceof DateTimeInterface => $value->format('Y-m-d\TH:i:s.uP'),

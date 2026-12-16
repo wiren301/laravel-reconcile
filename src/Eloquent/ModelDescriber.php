@@ -137,6 +137,34 @@ final class ModelDescriber implements Describer, SnapshotsPairs
     }
 
     /**
+     * What the database holds in these columns, whatever the model says.
+     *
+     * @param  non-empty-list<string>  $columns
+     * @return array<string, mixed>
+     */
+    public function storedValues(Model $model, array $columns, bool $isLocking = false): array
+    {
+        $keyName = $model->getKeyName();
+        $key = self::keyOf($model);
+
+        if ($key === null) {
+            throw CannotDescribe::field($model::class, $columns[0], sprintf('the record was loaded without it and without its %s', $keyName));
+        }
+
+        $query = $model->newModelQuery()->toBase()->useWritePdo()->where($keyName, '=', $key);
+        $row = ($isLocking ? $query->lockForUpdate() : $query)->first($columns)
+            ?? throw CannotDescribe::field($model::class, $columns[0], 'it was not loaded and the record is no longer in the database');
+
+        $values = [];
+
+        foreach ($columns as $column) {
+            $values[$column] = $row->{$column};
+        }
+
+        return $values;
+    }
+
+    /**
      * The primary key as stored, even when the model changed it without saving.
      */
     public static function keyOf(Model $model): int|string|null
@@ -181,32 +209,6 @@ final class ModelDescriber implements Describer, SnapshotsPairs
     }
 
     /**
-     * @param  non-empty-list<string>  $columns
-     * @return array<string, mixed>
-     */
-    private function storedValues(Model $model, array $columns, bool $isLocking): array
-    {
-        $keyName = $model->getKeyName();
-        $key = self::keyOf($model);
-
-        if ($key === null) {
-            throw CannotDescribe::field($model::class, $columns[0], sprintf('the record was loaded without it and without its %s', $keyName));
-        }
-
-        $query = $model->newModelQuery()->toBase()->useWritePdo()->where($keyName, '=', $key);
-        $row = ($isLocking ? $query->lockForUpdate() : $query)->first($columns)
-            ?? throw CannotDescribe::field($model::class, $columns[0], 'it was not loaded and the record is no longer in the database');
-
-        $values = [];
-
-        foreach ($columns as $column) {
-            $values[$column] = $row->{$column};
-        }
-
-        return $values;
-    }
-
-    /**
      * @return list<Field>
      */
     private function relationFields(Model $model): array
@@ -230,7 +232,8 @@ final class ModelDescriber implements Describer, SnapshotsPairs
             $left = [...$left, $model->getCreatedAtColumn(), $model->getUpdatedAtColumn()];
         }
 
-        $left = [...$left, self::deletedAtColumn($model), ...array_diff($model->getHidden(), $settings->included()), ...$this->computed($this->schema->connectionName($model), $model->getTable())];
+        // Hidden by the class: these fields are kept for every record, and this one can have had makeVisible().
+        $left = [...$left, self::deletedAtColumn($model), ...array_diff((new ($model::class))->getHidden(), $settings->included()), ...$this->computed($this->schema->connectionName($model), $model->getTable())];
         $fields = [];
 
         foreach ($this->schema->columns($this->schema->connectionName($model), $model->getTable()) as $column) {
