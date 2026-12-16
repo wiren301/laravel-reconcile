@@ -344,7 +344,7 @@ final class ClassDescriber implements Describer, Rebuilds
         return match (true) {
             $field->type === FieldType::Record && $keepValue instanceof Snapshot && $otherValue instanceof Snapshot => $this->build($keepValue, $otherValue, $mine, $depth + 1),
             $field->type === FieldType::RecordList => $this->rebuildRecordList($field, $keep, $other, $mine, $depth),
-            $field->type === FieldType::ValueList => $this->rebuildValueList($field, $keep, $mine, $depth),
+            $field->type === FieldType::ValueList => $this->rebuildValueList($field, $keep, $other, $mine, $depth),
             default => throw CannotDescribe::field($keep->shape->name, $mine[0]->path(), 'a taken change cannot be applied to it'),
         };
     }
@@ -391,13 +391,13 @@ final class ClassDescriber implements Describer, Rebuilds
             $items[] = $this->sourceOf($snapshot);
         }
 
-        return ListValues::like($this->stored($keep, $field), $items);
+        return $this->listLike($field, $keep, $other, $items);
     }
 
     /**
      * @param  list<Change>  $mine
      */
-    private function rebuildValueList(Field $field, Snapshot $keep, array $mine, int $depth): mixed
+    private function rebuildValueList(Field $field, Snapshot $keep, Snapshot $other, array $mine, int $depth): mixed
     {
         $values = $this->items($keep->shape, $field, $keep->value($field->name));
 
@@ -409,7 +409,23 @@ final class ClassDescriber implements Describer, Rebuilds
             $values[] = $change->new;
         }
 
-        return ListValues::like($this->stored($keep, $field), $values);
+        return $this->listLike($field, $keep, $other, $values);
+    }
+
+    /**
+     * @param  list<mixed>  $items
+     */
+    private function listLike(Field $field, Snapshot $keep, Snapshot $other, array $items): mixed
+    {
+        $kept = $this->stored($keep, $field);
+
+        foreach ([$kept, $this->stored($other, $field)] as $list) {
+            if (array_filter(array_keys(ListValues::of($list) ?? []), is_string(...)) !== []) {
+                throw CannotDescribe::field($keep->shape->name, $field->name, 'its items have text keys, which a new list would lose');
+            }
+        }
+
+        return ListValues::like($kept, $items);
     }
 
     private function idOf(Shape $itemShape, Snapshot $item, Snapshot $parent, Field $field): string

@@ -60,7 +60,7 @@ final class DocTypes
     }
 
     /**
-     * The item type when the documented type is a list: `list<T>`, `array<int, T>` or `Collection<int, T>`.
+     * The item type when the documented type is a list: `list<T>`, `T[]`, `array<int, T>` or `Collection<int, T>`.
      */
     public function listItem(?Type $type): ?Type
     {
@@ -70,13 +70,19 @@ final class DocTypes
         }
 
         if ($type instanceof AbstractList) {
-            return $type->getKeyType() instanceof Integer ? $type->getValueType() : null;
+            $key = $type->getOriginalKeyType();
+
+            return $key === null || $key instanceof Integer ? $type->getValueType() : null;
         }
 
         if ($type instanceof Generic) {
             $types = $type->getTypes();
 
-            return count($types) === 2 && $types[0] instanceof Integer ? $types[1] : null;
+            return match (count($types)) {
+                1 => $types[0],
+                2 => $types[0] instanceof Integer ? $types[1] : null,
+                default => null,
+            };
         }
 
         return null;

@@ -165,7 +165,50 @@ describe('a name in the doc comment of a list', function () {
     })->with(fn (): array => array_values(array_diff(array_map(
         fn (ReflectionProperty $property): string => $property->getName(),
         (new ReflectionClass(DocumentedTypesData::class))->getProperties(),
-    ), ['texts', 'filled', 'classes', 'numbers', 'range'])));
+    ), ['texts', 'filled', 'classes', 'numbers', 'range', 'brackets'])));
+
+    it('can be written with brackets, or without the type of the key', function (object $object) {
+        $shape = (new ClassDescriber)->shape($object::class);
+        expect($shape->field('orders')->type)->toBe(FieldType::RecordList)
+            ->and($shape->field('orders')->shape->name)->toBe(OrderData::class)
+            ->and($shape->field('tags')->type)->toBe(FieldType::ValueList);
+    })->with([
+        'brackets' => [new class([], [])
+        {
+            public function __construct(
+                /** @var OrderData[] */
+                public array $orders,
+                /** @var string[] */
+                public array $tags,
+            ) {}
+        }],
+        'only the type of the item' => [new class(new Collection, [])
+        {
+            public function __construct(
+                /** @var Collection<OrderData> */
+                public Collection $orders,
+                /** @var array<string> */
+                public array $tags,
+            ) {}
+        }],
+    ]);
+
+    it('is compared as a whole when its keys can be text', function (object $object) {
+        expect((new ClassDescriber)->shape($object::class)->field('orders')->type)->toBe(FieldType::Json);
+    })->with([
+        [new class([])
+        {
+            public function __construct(/** @var array<string, OrderData> */ public array $orders) {}
+        }],
+        [new class([])
+        {
+            public function __construct(/** @var array<int|string, OrderData> */ public array $orders) {}
+        }],
+        [new class([])
+        {
+            public function __construct(/** @var array<array-key, OrderData> */ public array $orders) {}
+        }],
+    ]);
 
     it('can be a narrower text or number', function (string $property, FieldType $type) {
         expect((new ClassDescriber)->shape(DocumentedTypesData::class)->field($property)->itemType)->toBe($type);
